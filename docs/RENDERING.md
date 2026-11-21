@@ -17,6 +17,24 @@ Pass order (must not be reordered):
 
 \* Cutout has blending enabled in GL but output alpha is 1.0, so it's a no-op.
 
+## Frame and chunk meshes
+
+1. `Game_Draw()` calls `Renderer_BeginWorld()` to begin the 3D pass in an offscreen
+   target. It then draws clouds, chunks, and the block selection highlight.
+2. `Renderer_PresentWorld()` closes the 3D pass and draws the target to the window.
+   The default path applies FXAA. Pixel look uses point filtering, geometry
+   snap, and a target one quarter of the window width and height, rounded up.
+3. `Game_Draw()` draws the HUD and debug UI over the presented world and calls
+   `EndDrawing()`.
+
+`VoxelMesher_BuildChunk()` generates mesh data for the four passes.
+`Mesher_RebuildChunk()` uploads it to raylib models owned by the client world.
+`World_Draw()` collects visible models and sorts them for each pass.
+
+`Renderer_LoadShader()` resolves shader paths for both terrain and postprocessing.
+It checks the preferred GLSL version directory, then the other versioned
+directories and the unversioned path.
+
 ## Pass 1: Solid
 
 **Blocks:** Stone, dirt, grass, sand, bedrock, logs, sandstone: anything where

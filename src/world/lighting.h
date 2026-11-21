@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "world/chunk.h"
+#include <voxel/chunk.h>
 
 typedef struct LightNode {
   int x;
@@ -30,7 +30,7 @@ void LightQueue_Shutdown(LightUpdateQueue *queue);
 void LightQueue_Push(LightUpdateQueue *queue, LightNode node);
 bool LightQueue_Pop(LightUpdateQueue *queue, LightNode *out_node);
 
-void Lighting_InitializeChunkSkylight(struct World *world, Chunk *chunk);
+void Lighting_InitializeChunkSkylight(struct World *world, VoxelChunk *chunk);
 void Lighting_RelightColumn(struct World *world, int x, int z);
 void Lighting_QueueAround(struct World *world, int x, int y, int z);
 int Lighting_Process(struct World *world, int budget);

@@ -19,7 +19,6 @@
 #include "net/net.h"
 #include "net/protocol.h"
 #include "world/blocks.h"
-#include "world/chunk.h"
 #include "world/world.h"
 #include "world/world_save.h"
 
@@ -219,7 +218,7 @@ static void server_send_block_delta(ServerCore *server, int x, int y, int z) {
   server_send(server, buffer, size, 0);
 }
 
-static void server_send_chunk_data(ServerCore *server, const Chunk *chunk) {
+static void server_send_chunk_data(ServerCore *server, const VoxelChunk *chunk) {
   NetChunkData data;
   size_t payload_size = Protocol_HeaderSize() + 8 + WORLD_CHUNK_VOLUME + WORLD_CHUNK_LIGHT_BYTES +
                         (WORLD_CHUNK_SIZE_X * WORLD_CHUNK_SIZE_Z);
@@ -414,7 +413,7 @@ static void server_stream_visible_chunks(ServerCore *server) {
       int cx = player_cx + dx;
       int cz = player_cz + dz;
       int64_t key = make_chunk_key(cx, cz);
-      const Chunk *chunk = World_GetChunkConst(&server->world, cx, cz);
+      const VoxelChunk *chunk = World_GetChunkConst(&server->world, cx, cz);
       if (chunk != NULL && !sent_chunk_contains(server, key)) {
         server_send_chunk_data(server, chunk);
         sent_chunk_add(server, key);
@@ -430,7 +429,7 @@ static void server_stream_visible_chunks(ServerCore *server) {
     int dx = abs(cx - player_cx);
     int dz = abs(cz - player_cz);
     bool inside = (dx <= rd && dz <= rd);
-    const Chunk *chunk = World_GetChunkConst(&server->world, cx, cz);
+    const VoxelChunk *chunk = World_GetChunkConst(&server->world, cx, cz);
 
     if (!inside || chunk == NULL) {
       server_send_chunk_unload(server, cx, cz);

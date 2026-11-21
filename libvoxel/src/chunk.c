@@ -23,25 +23,10 @@ void VoxelChunk_Init(VoxelChunk *chunk, int cx, int cz) {
   chunk->cz = cz;
   chunk->blocks = (uint8_t *)calloc(VOXEL_CHUNK_VOLUME, sizeof(uint8_t));
   chunk->skylight = (uint8_t *)calloc(VOXEL_CHUNK_LIGHT_BYTES, sizeof(uint8_t));
-  VoxelChunk_SetState(chunk, DIRTY);
-  VoxelChunk_SetState(chunk, LIGHTDIRTY);
+  VoxelChunk_SetState(chunk, DIRTY | LIGHTDIRTY);
 }
 
-void VoxelChunk_Shutdown(VoxelChunk *chunk, void (*unload_model)(void *)) {
-  if (unload_model) {
-    if (VoxelChunk_HasRenderPass(chunk, SOLID) && chunk->solid_model) {
-      unload_model(chunk->solid_model);
-    }
-    if (VoxelChunk_HasRenderPass(chunk, TRANSLUCENT) && chunk->translucent_model) {
-      unload_model(chunk->translucent_model);
-    }
-    if (VoxelChunk_HasRenderPass(chunk, CUTOUT) && chunk->cutout_model) {
-      unload_model(chunk->cutout_model);
-    }
-    if (VoxelChunk_HasRenderPass(chunk, TRANSLUCENT_SOLID) && chunk->translucent_solid_model) {
-      unload_model(chunk->translucent_solid_model);
-    }
-  }
+void VoxelChunk_Shutdown(VoxelChunk *chunk) {
   free(chunk->blocks);
   free(chunk->skylight);
   chunk->blocks = NULL;
@@ -50,23 +35,11 @@ void VoxelChunk_Shutdown(VoxelChunk *chunk, void (*unload_model)(void *)) {
 
 int VoxelChunk_Index(int lx, int y, int lz) { return (lx << 11) | (lz << 7) | y; }
 
-void VoxelChunk_SetState(VoxelChunk *chunk, uint8_t state) { FLAG_SET(chunk->state, state); }
-void VoxelChunk_UnsetState(VoxelChunk *chunk, uint8_t state) {
-  FLAG_CLEAR(chunk->state, state);
-}
+void VoxelChunk_SetState(VoxelChunk *chunk, uint8_t state) { chunk->state |= state; }
+void VoxelChunk_UnsetState(VoxelChunk *chunk, uint8_t state) { chunk->state &= ~state; }
 bool VoxelChunk_HasState(const VoxelChunk *chunk, uint8_t state) {
-  return FLAG_IS_SET(chunk->state, state);
-};
-
-void VoxelChunk_EnableRenderPass(VoxelChunk *chunk, uint8_t pass) {
-  FLAG_SET(chunk->passes, pass);
+  return (chunk->state & state) == state;
 }
-void VoxelChunk_DisableRenderPass(VoxelChunk *chunk, uint8_t pass) {
-  FLAG_CLEAR(chunk->passes, pass);
-}
-bool VoxelChunk_HasRenderPass(const VoxelChunk *chunk, uint8_t pass) {
-  return FLAG_IS_SET(chunk->passes, pass);
-};
 
 uint8_t VoxelChunk_GetBlock(const VoxelChunk *chunk, int lx, int y, int lz) {
   return chunk->blocks[VoxelChunk_Index(lx, y, lz)];
@@ -74,8 +47,7 @@ uint8_t VoxelChunk_GetBlock(const VoxelChunk *chunk, int lx, int y, int lz) {
 
 void VoxelChunk_SetBlock(VoxelChunk *chunk, int lx, int y, int lz, uint8_t block_id) {
   chunk->blocks[VoxelChunk_Index(lx, y, lz)] = block_id;
-  VoxelChunk_SetState(chunk, DIRTY);
-  VoxelChunk_SetState(chunk, LIGHTDIRTY);
+  VoxelChunk_SetState(chunk, DIRTY | LIGHTDIRTY);
 }
 
 int VoxelChunk_GetSkyLight(const VoxelChunk *chunk, int lx, int y, int lz) {

@@ -2,8 +2,8 @@
 #define RLVOXEL_UI_MENU_H
 
 #include "world/world_save.h"
-#include "ui/text_edit.h"
 #include <clay.h>
+#include <stddef.h>
 
 typedef enum MenuScreen {
   MENU_MAIN,
@@ -21,6 +21,11 @@ typedef struct MenuWorldEntry {
   char detail[192];
 } MenuWorldEntry;
 
+typedef struct MenuTextEdit {
+  size_t cursor;
+  size_t anchor;
+} MenuTextEdit;
+
 typedef struct Menu {
   MenuScreen screen;
   char root[WORLD_SAVE_PATH_SIZE];
@@ -29,8 +34,8 @@ typedef struct Menu {
   int selected;
   char name[WORLD_SAVE_NAME_SIZE];
   char seed[32];
-  TextEdit name_edit;
-  TextEdit seed_edit;
+  MenuTextEdit name_edit;
+  MenuTextEdit seed_edit;
   double caret_blink_start;
   int mode;
   int focused_field;

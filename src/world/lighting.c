@@ -8,7 +8,6 @@
 #include "constants.h"
 #include "voxel/chunk.h"
 #include "world/blocks.h"
-#include "world/chunk.h"
 #include "world/world.h"
 
 void LightQueue_Init(LightUpdateQueue *queue, int capacity) {
@@ -62,15 +61,15 @@ static int column_light_at(int light, int y, int top, uint8_t block_id) {
   return light;
 }
 
-void Lighting_InitializeChunkSkylight(struct World *world, Chunk *chunk) {
+void Lighting_InitializeChunkSkylight(struct World *world, VoxelChunk *chunk) {
   for (int lx = 0; lx < WORLD_CHUNK_SIZE_X; lx++) {
     for (int lz = 0; lz < WORLD_CHUNK_SIZE_Z; lz++) {
-      int top = Chunk_GetHeight(chunk, lx, lz);
+      int top = VoxelChunk_GetHeight(chunk, lx, lz);
       int light = 15;
 
       for (int y = WORLD_MAX_HEIGHT - 1; y >= 0; y--) {
-        light = column_light_at(light, y, top, Chunk_GetBlock(chunk, lx, y, lz));
-        Chunk_SetSkyLight(chunk, lx, y, lz, light);
+        light = column_light_at(light, y, top, VoxelChunk_GetBlock(chunk, lx, y, lz));
+        VoxelChunk_SetSkyLight(chunk, lx, y, lz, light);
 
         LightNode node = {
             .x = chunk->cx * WORLD_CHUNK_SIZE_X + lx,
@@ -169,17 +168,7 @@ int Lighting_Process(struct World *world, int budget) {
     int target = compute_target_skylight(world, node.x, node.y, node.z);
 
     if (current != target) {
-      int cx = floor_div16(node.x);
-      int cz = floor_div16(node.z);
-      Chunk *chunk = World_GetChunk(world, cx, cz);
-
       World_SetSkyLight(world, node.x, node.y, node.z, target);
-
-      /* Skip dirty marks while chunks are still in their initial lighting fill. */
-      if (chunk && VoxelChunk_HasState(chunk, GENERATED) &&
-          !VoxelChunk_HasState(chunk, LIGHTDIRTY)) {
-        World_MarkChunkDirty(world, cx, cz);
-      }
 
       for (int i = 0; i < 6; i++) {
         int ny = node.y + NEIGHBOR_OFFSETS[i][1];

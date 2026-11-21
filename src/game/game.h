@@ -21,13 +21,10 @@
 typedef struct PredictedPlayerSample {
   uint32_t tick_id;
   Vector3 position;
-  Vector3 velocity;
-  bool on_ground;
   bool valid;
 } PredictedPlayerSample;
 
 typedef struct GameplayInputHistoryEntry {
-  uint32_t tick_id;
   GameplayInputCmd cmd;
   bool valid;
 } GameplayInputHistoryEntry;
@@ -52,10 +49,8 @@ typedef struct Game {
   uint32_t last_authoritative_tick;
   bool has_authoritative_state;
   NetPlayerMove last_sent_move;
-  uint32_t last_sent_move_tick_id;
   bool has_last_sent_move;
   GameplayInputCmd last_sent_input_cmd;
-  uint32_t last_sent_input_tick_id;
   bool has_last_sent_input_cmd;
   uint32_t last_survival_break_send_tick;
   GameplayMode gameplay_mode;

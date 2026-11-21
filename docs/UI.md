@@ -7,7 +7,7 @@ and raylib for drawing. CMake fetches Clay.
 
 - `src/ui/clay_render.*`: Clay context, drawing, and nested clipping.
 - `src/ui/hud.*`: info panel, hotbar layout, and hotbar cache.
-- `src/ui/menu.*`: menus, buttons, and scrolling world list.
+- `src/ui/menu.*` handles menus, buttons, the scrolling world list, and text editing.
 
 `app.c` creates one shared context with `ClayRender_Init()` and frees it with
 `ClayRender_Shutdown()`. `Menu_Draw()` builds the main menu and world screens.
@@ -23,12 +23,14 @@ to keep world-list text alive until the renderer is done.
 
 Menu mouse input is disabled while gameplay has captured the cursor.
 
-The debug menu uses ImGui, not Clay. See `game_draw_debug_ui()` in `src/game/game.c`.
+The debug menu uses ImGui. `game_draw_debug_ui()` in `src/game/game.c` draws it
+after the HUD. System telemetry and process stats are collected in
+`src/diagnostics/telemetry.c`.
 
 ## Menus
 
-`src/ui/text_edit.*` stores cursor and selection positions. Left/Right and
-Home/End move the cursor. Basic text selections using shift or Ctrl+A.
+The menu text fields support Left, Right, Home, and End to move the cursor. Hold
+Shift to extend the selection or press Ctrl+A to select the entire field.
 
 Menus use solid green panels, brown buttons, green accents, and cream text.
 Only the pause backdrop and text selection are transparent.

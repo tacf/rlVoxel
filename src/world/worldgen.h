@@ -4,9 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <voxel/chunk.h>
+
 #include "math/noise.h"
 #include "math/random.h"
-#include "world/chunk.h"
 
 /**
  * WorldGen handles procedural terrain generation using noise functions.
@@ -65,7 +66,7 @@ void WorldGen_Shutdown(WorldGen *gen);
  * Generates terrain for a single chunk.
  * Fills the chunk's block data with appropriate block types.
  */
-void WorldGen_GenerateChunk(WorldGen *gen, Chunk *chunk);
+void WorldGen_GenerateChunk(WorldGen *gen, VoxelChunk *chunk);
 
 /**
  * Gets the biome name at world coordinates.

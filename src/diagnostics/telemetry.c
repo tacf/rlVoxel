@@ -1,5 +1,4 @@
 #include "telemetry.h"
-#include "process_stats.h"
 #include <float.h>
 #include <math.h>
 #include <raylib.h>
@@ -25,7 +24,10 @@ typedef void (*GLGetIntegervFunc)(unsigned int, int *);
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <psapi.h>
+#include <tlhelp32.h>
 #elif defined(__linux__)
+#include <dirent.h>
 #include <sys/sysinfo.h>
 #include <unistd.h>
 #elif defined(__APPLE__)
@@ -33,7 +35,36 @@ typedef void (*GLGetIntegervFunc)(unsigned int, int *);
 #include <sys/utsname.h>
 #endif
 
-static Telemetry g_telemetry = {0};
+#define TELEMETRY_FPS_HISTORY_SIZE 600
+
+typedef struct SystemInfo {
+  char cpu_name[128];
+  int cpu_cores;
+  char gpu_name[128];
+  char gpu_renderer[128];
+  char os_description[128];
+  char opengl_version[64];
+  char glsl_version[64];
+  int gpu_memory_mb;
+} SystemInfo;
+
+typedef struct Telemetry {
+  SystemInfo system_info;
+
+  double fps_history[TELEMETRY_FPS_HISTORY_SIZE];
+  int fps_history_index;
+
+  double current_fps;
+  double avg_fps;
+  double min_fps;
+  double max_fps;
+  double frame_time_ms;
+
+  long process_memory_mb;
+  int process_thread_count;
+} Telemetry;
+
+static Telemetry g_telemetry;
 
 static void copy_text(char *dst, size_t dst_size, const char *src) {
   strncpy(dst, src, dst_size - 1);
@@ -165,6 +196,85 @@ static void collect_os_info(SystemInfo *info) {
 #endif
 }
 
+static long query_memory_usage_mb(void) {
+#if defined(_WIN32)
+  PROCESS_MEMORY_COUNTERS pmc;
+  if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+    return (long)(pmc.WorkingSetSize / (1024 * 1024));
+  }
+  return -1;
+#elif defined(__linux__)
+  FILE *fp = fopen("/proc/self/status", "r");
+  if (fp == NULL) {
+    return -1;
+  }
+
+  char line[256];
+  long vmrss_kb = -1;
+
+  while (fgets(line, sizeof(line), fp) != NULL) {
+    if (strncmp(line, "VmRSS:", 6) == 0) {
+      if (sscanf(line + 6, "%ld", &vmrss_kb) != 1) {
+        vmrss_kb = -1;
+      }
+      break;
+    }
+  }
+
+  fclose(fp);
+
+  if (vmrss_kb < 0) {
+    return -1;
+  }
+  return vmrss_kb / 1024;
+#else
+  return -1;
+#endif
+}
+
+static int query_thread_count(void) {
+#if defined(_WIN32)
+  DWORD process_id = GetCurrentProcessId();
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) {
+    return -1;
+  }
+
+  THREADENTRY32 te;
+  te.dwSize = sizeof(te);
+
+  int count = 0;
+  if (Thread32First(snapshot, &te)) {
+    do {
+      if (te.th32OwnerProcessID == process_id) {
+        count++;
+      }
+    } while (Thread32Next(snapshot, &te));
+  }
+
+  CloseHandle(snapshot);
+  return count;
+#elif defined(__linux__)
+  DIR *dir = opendir("/proc/self/task");
+  if (dir == NULL) {
+    return -1;
+  }
+
+  int count = 0;
+  struct dirent *entry;
+  while ((entry = readdir(dir)) != NULL) {
+    if (entry->d_name[0] != '.') {
+      count++;
+    }
+  }
+
+  closedir(dir);
+  return count;
+#else
+  return -1;
+#endif
+}
+
 void Telemetry_Init(void) {
   memset(&g_telemetry, 0, sizeof(Telemetry));
 
@@ -172,16 +282,6 @@ void Telemetry_Init(void) {
   collect_gpu_info(&g_telemetry.system_info);
   collect_os_info(&g_telemetry.system_info);
 
-  for (int i = 0; i < TELEMETRY_FPS_HISTORY_SIZE; i++) {
-    g_telemetry.fps_history[i] = 0.0;
-  }
-  g_telemetry.fps_history_index = 0;
-
-  g_telemetry.current_fps = 0.0;
-  g_telemetry.avg_fps = 0.0;
-  g_telemetry.min_fps = 0.0;
-  g_telemetry.max_fps = 0.0;
-  g_telemetry.frame_time_ms = 0.0;
   g_telemetry.process_memory_mb = -1;
   g_telemetry.process_thread_count = -1;
 }
@@ -226,14 +326,12 @@ void Telemetry_Update(float dt) {
     g_telemetry.max_fps = 0.0;
   }
 
-  ProcessStats proc_stats;
-  ProcessStats_Query(&proc_stats);
-  if (proc_stats.has_memory_mb) {
-    g_telemetry.process_memory_mb = proc_stats.memory_mb;
-  }
-  if (proc_stats.has_thread_count) {
-    g_telemetry.process_thread_count = proc_stats.thread_count;
-  }
+  long memory_mb = query_memory_usage_mb();
+  int thread_count = query_thread_count();
+  if (memory_mb >= 0)
+    g_telemetry.process_memory_mb = memory_mb;
+  if (thread_count >= 0)
+    g_telemetry.process_thread_count = thread_count;
 }
 
 void Telemetry_DrawWindow(void) {

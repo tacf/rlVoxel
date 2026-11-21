@@ -1,6 +1,8 @@
-#include "voxel/chunk.h"
-#define STB_DS_IMPLEMENTATION
 #include "world/world.h"
+#include "voxel/chunk.h"
+
+#define STB_DS_IMPLEMENTATION
+#include "stb_ds.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -14,8 +16,6 @@
 #include <raymath.h>
 #include "rlgl.h"
 #include "world/blocks.h"
-#include "world/chunk.h"
-#include <voxel/chunkmap.h>
 #include "world/lighting.h"
 #include "world/mesher.h"
 #include "world/worldgen.h"
@@ -53,31 +53,55 @@
 /* An edge/corner edit affects at most four chunks, including diagonal AO samples. */
 #define WORLD_EDIT_MESH_BUDGET 4
 
-typedef struct ChunkSortEntry ChunkSortEntry;
-static ChunkSortEntry *g_solid_draw_entries = NULL;
-static ChunkSortEntry *g_translucent_draw_entries = NULL;
-static ChunkSortEntry *g_cutout_draw_entries = NULL;
-static ChunkSortEntry *g_translucent_solid_draw_entries = NULL;
+typedef struct WorldChunkEntry {
+  int64_t key;
+  VoxelChunk *value;
+  Model *models[CHUNK_PASS_COUNT];
+} WorldChunkEntry;
+
+typedef struct ChunkSortEntry {
+  Model *model;
+  Vector3 position;
+  float dist_sq;
+} ChunkSortEntry;
+
+static ChunkSortEntry *draw_entries[CHUNK_PASS_COUNT];
+
+static int floor_mod16(int x) { return (unsigned int)x & 15u; }
+
+static WorldChunkEntry *world_find_chunk(WorldChunkEntry *chunks, int64_t key) {
+  return chunks ? hmgetp_null(chunks, key) : NULL;
+}
+
+static void world_free_chunk(WorldChunkEntry *entry) {
+  for (int pass = 0; pass < CHUNK_PASS_COUNT; pass++) {
+    Mesher_UnloadModel(&entry->models[pass]);
+  }
+  VoxelChunk_Shutdown(entry->value);
+  free(entry->value);
+}
 
 enum {
   WORLD_DIRTY_QUEUE_NORMAL = 1,
   WORLD_DIRTY_QUEUE_PRIORITY = 2,
 };
 
-static void world_enqueue_dirty_chunk_key(World *world, int64_t key, bool priority) {
-  int entry_index;
-  unsigned char queue_state;
-
-  queue_state = priority ? WORLD_DIRTY_QUEUE_PRIORITY : WORLD_DIRTY_QUEUE_NORMAL;
-  entry_index = hmgeti(world->dirty_chunk_key_set, key);
-  if (entry_index >= 0) {
-    if (priority && world->dirty_chunk_key_set[entry_index].value == WORLD_DIRTY_QUEUE_NORMAL) {
-      world->dirty_chunk_key_set[entry_index].value = WORLD_DIRTY_QUEUE_PRIORITY;
-      arrput(world->dirty_chunk_priority_keys, key);
-    }
+static void world_mark_chunk_dirty(World *world, int cx, int cz, bool priority) {
+  if (world->mode != WORLD_REPLICATED)
     return;
-  }
-  hmput(world->dirty_chunk_key_set, key, queue_state);
+
+  int64_t key = make_chunk_key(cx, cz);
+  WorldChunkEntry *entry = world_find_chunk(world->chunks, key);
+  if (!entry)
+    return;
+
+  VoxelChunk_SetState(entry->value, DIRTY);
+  unsigned char queued = hmget(world->dirty_chunk_key_set, key);
+  unsigned char requested = priority ? WORLD_DIRTY_QUEUE_PRIORITY : WORLD_DIRTY_QUEUE_NORMAL;
+  if (queued >= requested)
+    return;
+
+  hmput(world->dirty_chunk_key_set, key, requested);
   if (priority) {
     arrput(world->dirty_chunk_priority_keys, key);
   } else {
@@ -85,8 +109,12 @@ static void world_enqueue_dirty_chunk_key(World *world, int64_t key, bool priori
   }
 }
 
-static void world_enqueue_dirty_chunk(World *world, int cx, int cz, bool priority) {
-  world_enqueue_dirty_chunk_key(world, make_chunk_key(cx, cz), priority);
+static void world_mark_neighbors_dirty(World *world, int cx, int cz) {
+  world_mark_chunk_dirty(world, cx, cz, false);
+  world_mark_chunk_dirty(world, cx + 1, cz, false);
+  world_mark_chunk_dirty(world, cx - 1, cz, false);
+  world_mark_chunk_dirty(world, cx, cz + 1, false);
+  world_mark_chunk_dirty(world, cx, cz - 1, false);
 }
 
 static void world_compact_dirty_chunk_queue(int64_t **queue, ptrdiff_t *read_index) {
@@ -109,53 +137,35 @@ static void world_compact_dirty_chunk_queue(int64_t **queue, ptrdiff_t *read_ind
   }
 }
 
-static bool world_dequeue_dirty_chunk_key(World *world, int64_t *out_key, bool priority_only) {
-  ptrdiff_t entry_index;
-  int64_t key;
-
-  while (world->dirty_chunk_priority_read_index < arrlen(world->dirty_chunk_priority_keys)) {
-    key = world->dirty_chunk_priority_keys[world->dirty_chunk_priority_read_index++];
-    entry_index = hmgeti(world->dirty_chunk_key_set, key);
-    if (entry_index < 0) {
-      continue;
+static bool world_dequeue_dirty_chunk(World *world, bool priority, int64_t *out_key) {
+  int64_t *keys = priority ? world->dirty_chunk_priority_keys : world->dirty_chunk_keys;
+  ptrdiff_t *read_index =
+      priority ? &world->dirty_chunk_priority_read_index : &world->dirty_chunk_read_index;
+  unsigned char expected = priority ? WORLD_DIRTY_QUEUE_PRIORITY : WORLD_DIRTY_QUEUE_NORMAL;
+  while (*read_index < arrlen(keys)) {
+    int64_t key = keys[(*read_index)++];
+    /* Promotion leaves a stale entry in the normal queue. */
+    if (hmget(world->dirty_chunk_key_set, key) == expected) {
+      hmdel(world->dirty_chunk_key_set, key);
+      *out_key = key;
+      return true;
     }
-    if (world->dirty_chunk_key_set[entry_index].value != WORLD_DIRTY_QUEUE_PRIORITY) {
-      continue;
-    }
-    hmdel(world->dirty_chunk_key_set, key);
-    *out_key = key;
-    return true;
   }
-
-  if (priority_only)
-    return false;
-
-  while (world->dirty_chunk_read_index < arrlen(world->dirty_chunk_keys)) {
-    key = world->dirty_chunk_keys[world->dirty_chunk_read_index++];
-    entry_index = hmgeti(world->dirty_chunk_key_set, key);
-    if (entry_index < 0) {
-      continue;
-    }
-    if (world->dirty_chunk_key_set[entry_index].value != WORLD_DIRTY_QUEUE_NORMAL) {
-      continue;
-    }
-    hmdel(world->dirty_chunk_key_set, key);
-    *out_key = key;
-    return true;
-  }
-
   return false;
 }
 
 static int world_rebuild_dirty_chunks(World *world, int budget, bool priority_only) {
   int rebuilt = 0;
   int64_t key;
-  while (rebuilt < budget && world_dequeue_dirty_chunk_key(world, &key, priority_only)) {
-    Chunk *chunk = voxel_chunkmap_get(world->chunks, key);
-    if (!chunk || !VoxelChunk_HasState(chunk, DIRTY))
+  while (rebuilt < budget &&
+         (world_dequeue_dirty_chunk(world, true, &key) ||
+          (!priority_only && world_dequeue_dirty_chunk(world, false, &key)))) {
+    WorldChunkEntry *entry = world_find_chunk(world->chunks, key);
+    if (!entry || !VoxelChunk_HasState(entry->value, DIRTY))
       continue;
+    VoxelChunk *chunk = entry->value;
     WORLD_LOG("Rebuilding chunk (%d, %d)", chunk->cx, chunk->cz);
-    Mesher_RebuildChunk(world, chunk);
+    Mesher_RebuildChunk(world, chunk, entry->models);
     VoxelChunk_UnsetState(chunk, DIRTY);
     rebuilt++;
   }
@@ -163,17 +173,17 @@ static int world_rebuild_dirty_chunks(World *world, int budget, bool priority_on
 }
 
 static void world_mark_block_edit_dirty(World *world, int cx, int cz, int lx, int lz) {
-  if (!world->meshing_enabled)
+  if (world->mode != WORLD_REPLICATED)
     return;
   int dx = lx == 0 ? -1 : lx == WORLD_CHUNK_SIZE_X - 1 ? 1 : 0;
   int dz = lz == 0 ? -1 : lz == WORLD_CHUNK_SIZE_Z - 1 ? 1 : 0;
-  World_MarkChunkDirtyPriority(world, cx, cz);
+  world_mark_chunk_dirty(world, cx, cz, true);
   if (dx)
-    World_MarkChunkDirtyPriority(world, cx + dx, cz);
+    world_mark_chunk_dirty(world, cx + dx, cz, true);
   if (dz)
-    World_MarkChunkDirtyPriority(world, cx, cz + dz);
+    world_mark_chunk_dirty(world, cx, cz + dz, true);
   if (dx && dz)
-    World_MarkChunkDirtyPriority(world, cx + dx, cz + dz);
+    world_mark_chunk_dirty(world, cx + dx, cz + dz, true);
 }
 
 static void world_relight_columns_around(World *world, int x, int z, int radius) {
@@ -184,35 +194,36 @@ static void world_relight_columns_around(World *world, int x, int z, int radius)
   }
 }
 
-Chunk *World_GetChunk(World *world, int cx, int cz) {
-  int64_t key = make_chunk_key(cx, cz);
-  return voxel_chunkmap_get(world->chunks, key);
+static VoxelChunk *world_get_chunk(const World *world, int cx, int cz) {
+  WorldChunkEntry *entry = world_find_chunk(world->chunks, make_chunk_key(cx, cz));
+  return entry ? entry->value : NULL;
 }
 
-const Chunk *World_GetChunkConst(const World *world, int cx, int cz) {
-  int64_t key = make_chunk_key(cx, cz);
-  return voxel_chunkmap_get(world->chunks, key);
+VoxelChunk *World_GetChunk(World *world, int cx, int cz) { return world_get_chunk(world, cx, cz); }
+
+const VoxelChunk *World_GetChunkConst(const World *world, int cx, int cz) {
+  return world_get_chunk(world, cx, cz);
 }
 
-Chunk *World_GetOrCreateChunk(World *world, int cx, int cz) {
-  Chunk *existing = World_GetChunk(world, cx, cz);
+VoxelChunk *World_GetOrCreateChunk(World *world, int cx, int cz) {
+  VoxelChunk *existing = World_GetChunk(world, cx, cz);
   if (existing != NULL) {
     return existing;
   }
 
-  Chunk *chunk = (Chunk *)calloc(1, sizeof(Chunk));
+  VoxelChunk *chunk = (VoxelChunk *)calloc(1, sizeof(VoxelChunk));
   if (!chunk)
     return NULL;
 
-  Chunk_Init(chunk, cx, cz);
-  if (world->authoritative_mode) {
+  VoxelChunk_Init(chunk, cx, cz);
+  if (world->mode == WORLD_SERVER) {
     WorldSaveLoadResult loaded =
         world->save_directory[0]
             ? WorldSave_ReadChunk(world->save_directory, chunk, world->storage_error)
             : WORLD_SAVE_MISSING;
     if (loaded == WORLD_SAVE_ERROR) {
       world->storage_load_failed = true;
-      Chunk_Shutdown(chunk);
+      VoxelChunk_Shutdown(chunk);
       free(chunk);
       return NULL;
     }
@@ -225,10 +236,10 @@ Chunk *World_GetOrCreateChunk(World *world, int cx, int cz) {
     VoxelChunk_SetState(chunk, GENERATED);
   }
 
-  voxel_chunkmap_put(&world->chunks, make_chunk_key(cx, cz), chunk);
+  hmputs(world->chunks, ((WorldChunkEntry){.key = make_chunk_key(cx, cz), .value = chunk}));
 
-  if (world->meshing_enabled) {
-    World_MarkNeighborsDirty(world, cx, cz);
+  if (world->mode == WORLD_REPLICATED) {
+    world_mark_neighbors_dirty(world, cx, cz);
   }
 
   return chunk;
@@ -242,7 +253,7 @@ uint8_t World_GetBlock(const World *world, int x, int y, int z) {
   int cx = floor_div16(x);
   int cz = floor_div16(z);
 
-  const Chunk *chunk = World_GetChunkConst(world, cx, cz);
+  const VoxelChunk *chunk = World_GetChunkConst(world, cx, cz);
   if (chunk == NULL) {
     return BLOCK_AIR;
   }
@@ -250,7 +261,7 @@ uint8_t World_GetBlock(const World *world, int x, int y, int z) {
   int lx = floor_mod16(x);
   int lz = floor_mod16(z);
 
-  return Chunk_GetBlock(chunk, lx, y, lz);
+  return VoxelChunk_GetBlock(chunk, lx, y, lz);
 }
 
 bool World_SetBlock(World *world, int x, int y, int z, uint8_t block_id) {
@@ -263,30 +274,24 @@ bool World_SetBlock(World *world, int x, int y, int z, uint8_t block_id) {
   int lx = floor_mod16(x);
   int lz = floor_mod16(z);
 
-  Chunk *chunk = World_GetChunk(world, cx, cz);
+  VoxelChunk *chunk = World_GetChunk(world, cx, cz);
   if (chunk == NULL) {
     return false;
   }
 
-  uint8_t existing = Chunk_GetBlock(chunk, lx, y, lz);
+  uint8_t existing = VoxelChunk_GetBlock(chunk, lx, y, lz);
   if (existing == block_id) {
     return false;
   }
 
-  Chunk_SetBlock(chunk, lx, y, lz, block_id);
-  Chunk_RecomputeHeightColumn(chunk, lx, lz);
+  VoxelChunk_SetBlock(chunk, lx, y, lz, block_id);
+  VoxelChunk_RecomputeHeightColumn(chunk, lx, lz, Block_Opacity);
 
   world_mark_block_edit_dirty(world, cx, cz, lx, lz);
 
-  if (world->authoritative_mode) {
-    /*
-     * Relight a 3x3 neighborhood around the edit to quickly repair stale side
-     * lighting and avoid dark side-faces after local block edits.
-     */
+  if (world->mode == WORLD_SERVER) {
+    /* Relight nearby columns so edited block faces pick up skylight promptly. */
     world_relight_columns_around(world, x, z, 1);
-  }
-
-  if (world->authoritative_mode) {
     Lighting_QueueAround(world, x, y, z);
     Lighting_Process(world, WORLD_LIGHT_NODES_ON_BLOCK_EDIT);
   }
@@ -297,14 +302,14 @@ int World_GetTopY(const World *world, int x, int z) {
   int cx = floor_div16(x);
   int cz = floor_div16(z);
 
-  const Chunk *chunk = World_GetChunkConst(world, cx, cz);
+  const VoxelChunk *chunk = World_GetChunkConst(world, cx, cz);
   if (chunk == NULL) {
     return 64;
   }
 
   int lx = floor_mod16(x);
   int lz = floor_mod16(z);
-  return Chunk_GetHeight(chunk, lx, lz);
+  return VoxelChunk_GetHeight(chunk, lx, lz);
 }
 
 int World_GetSkyLight(const World *world, int x, int y, int z) {
@@ -318,14 +323,14 @@ int World_GetSkyLight(const World *world, int x, int y, int z) {
   int cx = floor_div16(x);
   int cz = floor_div16(z);
 
-  const Chunk *chunk = World_GetChunkConst(world, cx, cz);
+  const VoxelChunk *chunk = World_GetChunkConst(world, cx, cz);
   if (chunk == NULL) {
     return (y >= 64) ? 15 : 0;
   }
 
   int lx = floor_mod16(x);
   int lz = floor_mod16(z);
-  return Chunk_GetSkyLight(chunk, lx, y, lz);
+  return VoxelChunk_GetSkyLight(chunk, lx, y, lz);
 }
 
 void World_SetSkyLight(World *world, int x, int y, int z, int value) {
@@ -336,53 +341,15 @@ void World_SetSkyLight(World *world, int x, int y, int z, int value) {
   int cx = floor_div16(x);
   int cz = floor_div16(z);
 
-  Chunk *chunk = World_GetChunk(world, cx, cz);
+  VoxelChunk *chunk = World_GetChunk(world, cx, cz);
   if (chunk == NULL) {
     return;
   }
 
   int lx = floor_mod16(x);
   int lz = floor_mod16(z);
-  Chunk_SetSkyLight(chunk, lx, y, lz, value);
-  if (world->meshing_enabled) {
-    World_MarkChunkDirty(world, cx, cz);
-  }
-}
-
-void World_MarkChunkDirty(World *world, int cx, int cz) {
-  Chunk *chunk = World_GetChunk(world, cx, cz);
-  if (chunk != NULL) {
-    if (world->meshing_enabled) {
-      VoxelChunk_SetState(chunk, DIRTY);
-      world_enqueue_dirty_chunk(world, cx, cz, false);
-    }
-  }
-}
-
-void World_MarkChunkDirtyPriority(World *world, int cx, int cz) {
-  Chunk *chunk = World_GetChunk(world, cx, cz);
-  if (chunk != NULL) {
-    if (world->meshing_enabled) {
-      VoxelChunk_SetState(chunk, DIRTY);
-      world_enqueue_dirty_chunk(world, cx, cz, true);
-    }
-  }
-}
-
-void World_MarkNeighborsDirty(World *world, int cx, int cz) {
-  World_MarkChunkDirty(world, cx, cz);
-  World_MarkChunkDirty(world, cx + 1, cz);
-  World_MarkChunkDirty(world, cx - 1, cz);
-  World_MarkChunkDirty(world, cx, cz + 1);
-  World_MarkChunkDirty(world, cx, cz - 1);
-}
-
-void World_MarkNeighborsDirtyPriority(World *world, int cx, int cz) {
-  World_MarkChunkDirtyPriority(world, cx, cz);
-  World_MarkChunkDirtyPriority(world, cx + 1, cz);
-  World_MarkChunkDirtyPriority(world, cx - 1, cz);
-  World_MarkChunkDirtyPriority(world, cx, cz + 1);
-  World_MarkChunkDirtyPriority(world, cx, cz - 1);
+  VoxelChunk_SetSkyLight(chunk, lx, y, lz, value);
+  world_mark_chunk_dirty(world, cx, cz, false);
 }
 
 bool World_IsSolidAt(const World *world, int x, int y, int z) {
@@ -463,10 +430,6 @@ float World_GetAmbientMultiplier(const World *world) {
   return Clamp(0.22f + sky * 0.78f, 0.12f, 1.0f);
 }
 
-static void update_ambient_darkness(World *world) {
-  world->ambient_darkness = (int)((1.0f - World_GetAmbientMultiplier(world)) * 11.0f);
-}
-
 static bool generate_next_chunk(World *world, int center_cx, int center_cz) {
   int rd = world->render_distance;
 
@@ -536,16 +499,16 @@ static int world_lighting_budget(const World *world) {
 }
 
 static void unload_far_chunks(World *world, int center_cx, int center_cz) {
-  int count = voxel_chunkmap_count(world->chunks);
+  ptrdiff_t count = hmlen(world->chunks);
   if (count == 0)
     return;
 
   int64_t *keys_to_remove = NULL;
 
-  for (int i = 0; i < count; i++) {
-    int64_t key = voxel_chunkmap_iter_key(world->chunks, i);
-    int cx = (int)(key >> 32);
-    int cz = (int)(key & 0xFFFFFFFF);
+  for (ptrdiff_t i = 0; i < count; i++) {
+    const VoxelChunk *chunk = world->chunks[i].value;
+    int cx = chunk->cx;
+    int cz = chunk->cz;
 
     int dx = cx - center_cx;
     int dz = cz - center_cz;
@@ -555,7 +518,7 @@ static void unload_far_chunks(World *world, int center_cx, int center_cz) {
     if (chebyshev_dist > unload_dist) {
       WORLD_LOG("Marking chunk (%d, %d) for unload (chebyshev=%d, threshold=%d)", cx, cz,
                 chebyshev_dist, unload_dist);
-      arrput(keys_to_remove, key);
+      arrput(keys_to_remove, world->chunks[i].key);
     }
   }
 
@@ -565,76 +528,56 @@ static void unload_far_chunks(World *world, int center_cx, int center_cz) {
   }
 
   for (ptrdiff_t i = 0; i < remove_count; i++) {
-    Chunk *chunk = voxel_chunkmap_get(world->chunks, keys_to_remove[i]);
-    if (chunk) {
-      /* Keep the chunk resident when saving fails; edits must not be discarded. */
-      if (world->save_directory[0] &&
-          !WorldSave_WriteChunk(world->save_directory, chunk, world->storage_error))
-        continue;
-      Chunk_Shutdown(chunk);
-      free(chunk);
-      voxel_chunkmap_remove(&world->chunks, keys_to_remove[i]);
-    }
+    WorldChunkEntry *entry = world_find_chunk(world->chunks, keys_to_remove[i]);
+    /* Keep the chunk resident when saving fails. */
+    if (world->save_directory[0] &&
+        !WorldSave_WriteChunk(world->save_directory, entry->value, world->storage_error))
+      continue;
+    world_free_chunk(entry);
+    hmdel(world->chunks, keys_to_remove[i]);
   }
 
   arrfree(keys_to_remove);
 }
 
-static void world_init_internal(World *world, int64_t seed, int render_distance,
-                                Texture2D terrain_texture, bool authoritative_mode,
-                                bool meshing_enabled, const char *save_directory) {
+static void world_init(World *world, int render_distance, WorldMode mode) {
   memset(world, 0, sizeof(*world));
-
-  world->seed = seed;
+  world->mode = mode;
   world->render_distance = (int)Clamp((float)render_distance, 2.0f, 12.0f);
-  world->terrain_texture = terrain_texture;
   world->world_time = 6000.0f;
-  world->authoritative_mode = authoritative_mode;
-  world->meshing_enabled = meshing_enabled;
+  Blocks_Init();
+}
+
+void World_InitServer(World *world, int64_t seed, int render_distance, const char *save_directory) {
+  world_init(world, render_distance, WORLD_SERVER);
   if (save_directory)
     snprintf(world->save_directory, sizeof(world->save_directory), "%s", save_directory);
 
-  world->chunks = voxel_chunkmap_create();
+  WorldGen_Init(&world->generator, seed);
+  world->light_queue = malloc(sizeof(*world->light_queue));
+  LightQueue_Init(world->light_queue,
+                  WORLD_LIGHT_QUEUE_OVERLOAD_THRESHOLD + WORLD_LIGHT_QUEUE_CAPACITY_HEADROOM);
 
-  Blocks_Init();
-  if (authoritative_mode) {
-    WorldGen_Init(&world->generator, seed);
-
-    world->light_queue = (LightUpdateQueue *)malloc(sizeof(LightUpdateQueue));
-    LightQueue_Init(world->light_queue,
-                    WORLD_LIGHT_QUEUE_OVERLOAD_THRESHOLD + WORLD_LIGHT_QUEUE_CAPACITY_HEADROOM);
+  for (int cz = -1; cz <= 1; cz++) {
+    for (int cx = -1; cx <= 1; cx++) {
+      World_GetOrCreateChunk(world, cx, cz);
+    }
   }
+
+  for (int i = 0; i < 12 && world->light_queue->count > 0; i++) {
+    Lighting_Process(world, world_lighting_budget(world));
+  }
+}
+
+void World_InitReplicated(World *world, int render_distance, Texture2D terrain_texture) {
+  world_init(world, render_distance, WORLD_REPLICATED);
+  world->terrain_texture = terrain_texture;
 
   const float offset = 0.05f;
   for (int i = 0; i <= 15; i++) {
     float factor = 1.0f - (float)i / 15.0f;
     world->light_lut[i] = (1.0f - factor) / (factor * 3.0f + 1.0f) * (1.0f - offset) + offset;
   }
-
-  if (authoritative_mode) {
-    for (int cz = -1; cz <= 1; cz++) {
-      for (int cx = -1; cx <= 1; cx++) {
-        World_GetOrCreateChunk(world, cx, cz);
-      }
-    }
-
-    for (int i = 0; i < 12; i++) {
-      Lighting_Process(world, world_lighting_budget(world));
-      if (world->light_queue->count == 0) {
-        break;
-      }
-    }
-  }
-
-  update_ambient_darkness(world);
-}
-
-void World_InitServer(World *world, int64_t seed, int render_distance, const char *save_directory) {
-  world_init_internal(world, seed, render_distance, (Texture2D){0}, true, false, save_directory);
-}
-
-void World_InitReplicated(World *world, int render_distance, Texture2D terrain_texture) {
-  world_init_internal(world, 0, render_distance, terrain_texture, false, true, NULL);
 }
 
 bool World_SaveChunks(World *world) {
@@ -642,9 +585,9 @@ bool World_SaveChunks(World *world) {
     return true;
   if (world->storage_load_failed)
     return false;
-  int count = voxel_chunkmap_count(world->chunks);
-  for (int i = 0; i < count; i++) {
-    const Chunk *chunk = voxel_chunkmap_iter_value(world->chunks, i);
+  ptrdiff_t count = hmlen(world->chunks);
+  for (ptrdiff_t i = 0; i < count; i++) {
+    const VoxelChunk *chunk = world->chunks[i].value;
     if (!WorldSave_WriteChunk(world->save_directory, chunk, world->storage_error))
       return false;
   }
@@ -653,26 +596,20 @@ bool World_SaveChunks(World *world) {
 }
 
 void World_Shutdown(World *world) {
-  int count = voxel_chunkmap_count(world->chunks);
-  for (int i = 0; i < count; i++) {
-    Chunk *chunk = voxel_chunkmap_iter_value(world->chunks, i);
-    if (chunk) {
-      Chunk_Shutdown(chunk);
-      free(chunk);
-    }
+  ptrdiff_t count = hmlen(world->chunks);
+  for (ptrdiff_t i = 0; i < count; i++) {
+    world_free_chunk(&world->chunks[i]);
   }
-
-  voxel_chunkmap_destroy(&world->chunks);
+  hmfree(world->chunks);
   arrfree(world->dirty_chunk_priority_keys);
   world->dirty_chunk_priority_read_index = 0;
   arrfree(world->dirty_chunk_keys);
   world->dirty_chunk_read_index = 0;
   hmfree(world->dirty_chunk_key_set);
-  if (world->meshing_enabled) {
-    arrfree(g_solid_draw_entries);
-    arrfree(g_translucent_draw_entries);
-    arrfree(g_cutout_draw_entries);
-    arrfree(g_translucent_solid_draw_entries);
+  if (world->mode == WORLD_REPLICATED) {
+    for (int pass = 0; pass < CHUNK_PASS_COUNT; pass++) {
+      arrfree(draw_entries[pass]);
+    }
     Mesher_Shutdown();
   }
 
@@ -682,7 +619,7 @@ void World_Shutdown(World *world) {
     world->light_queue = NULL;
   }
 
-  if (world->authoritative_mode) {
+  if (world->mode == WORLD_SERVER) {
     WorldGen_Shutdown(&world->generator);
   }
 }
@@ -690,10 +627,8 @@ void World_Shutdown(World *world) {
 void World_Update(World *world, Vector3 player_pos, float dt) {
   Profiler_BeginSection("WorldUpdate");
 
-  if (world->authoritative_mode) {
+  if (world->mode == WORLD_SERVER) {
     world->world_time += dt * 20.0f;
-    update_ambient_darkness(world);
-
     int player_cx = floor_div16((int)floorf(player_pos.x));
     int player_cz = floor_div16((int)floorf(player_pos.z));
 
@@ -711,19 +646,13 @@ void World_Update(World *world, Vector3 player_pos, float dt) {
     Profiler_BeginSection("Lighting");
     Lighting_Process(world, world_lighting_budget(world));
     Profiler_EndSection();
-  } else {
-    update_ambient_darkness(world);
-  }
-
-  if (world->meshing_enabled) {
+  } else if (world->mode == WORLD_REPLICATED) {
     Profiler_BeginSection("ChunkMeshing");
     /* Edits bypass the streaming throttle. Rebuild their boundary dependencies
      * together before rendering, and defer background work on edit ticks. */
     int rebuilt = world_rebuild_dirty_chunks(world, WORLD_EDIT_MESH_BUDGET, true);
     if (rebuilt > 0) {
       world->replicated_mesh_skip_ticks = 1;
-    } else if (world->authoritative_mode) {
-      rebuilt = world_rebuild_dirty_chunks(world, 4, false);
     } else if (world->replicated_mesh_skip_ticks > 0) {
       world->replicated_mesh_skip_ticks--;
     } else {
@@ -743,167 +672,84 @@ void World_Update(World *world, Vector3 player_pos, float dt) {
   Profiler_EndSection(); // WorldUpdate
 }
 
-struct ChunkSortEntry {
-  Chunk *chunk;
-  float dist_sq;
-};
-
-static int compare_chunk_solid(const void *a, const void *b) {
-  const ChunkSortEntry *ca = a;
-  const ChunkSortEntry *cb = b;
-  if (ca->dist_sq < cb->dist_sq)
+static int compare_front_to_back(const void *a, const void *b) {
+  const ChunkSortEntry *left = a;
+  const ChunkSortEntry *right = b;
+  if (left->dist_sq < right->dist_sq)
     return -1;
-  if (ca->dist_sq > cb->dist_sq)
+  if (left->dist_sq > right->dist_sq)
     return 1;
   return 0;
 }
 
-static int compare_chunk_translucent(const void *a, const void *b) {
-  const ChunkSortEntry *ca = a;
-  const ChunkSortEntry *cb = b;
-  if (ca->dist_sq > cb->dist_sq)
-    return -1;
-  if (ca->dist_sq < cb->dist_sq)
-    return 1;
-  return 0;
+static int compare_back_to_front(const void *a, const void *b) {
+  return compare_front_to_back(b, a);
 }
 
-static void collect_visible_chunks(World *world, int cam_cx, int cam_cz, float cam_x, float cam_z,
-                                   int rd) {
-  arrsetlen(g_solid_draw_entries, 0);
-  arrsetlen(g_translucent_draw_entries, 0);
-  arrsetlen(g_cutout_draw_entries, 0);
-  arrsetlen(g_translucent_solid_draw_entries, 0);
+static void collect_visible_chunks(const World *world, Vector3 camera_position) {
+  int cam_cx = floor_div16((int)floorf(camera_position.x));
+  int cam_cz = floor_div16((int)floorf(camera_position.z));
+  int rd = world->render_distance + 1;
 
-  int chunk_count = voxel_chunkmap_count(world->chunks);
-  for (int i = 0; i < chunk_count; i++) {
-    Chunk *chunk = voxel_chunkmap_iter_value(world->chunks, i);
-    if (!chunk)
+  for (int pass = 0; pass < CHUNK_PASS_COUNT; pass++) {
+    arrsetlen(draw_entries[pass], 0);
+  }
+
+  for (ptrdiff_t i = 0; i < hmlen(world->chunks); i++) {
+    const WorldChunkEntry *entry = &world->chunks[i];
+    const VoxelChunk *chunk = entry->value;
+    if (abs(chunk->cx - cam_cx) > rd || abs(chunk->cz - cam_cz) > rd)
       continue;
 
-    int dx = chunk->cx - cam_cx;
-    int dz = chunk->cz - cam_cz;
-    if (abs(dx) > rd || abs(dz) > rd)
-      continue;
-
-    float cx = (float)(chunk->cx * WORLD_CHUNK_SIZE_X) + WORLD_CHUNK_SIZE_X * 0.5f;
-    float cz = (float)(chunk->cz * WORLD_CHUNK_SIZE_Z) + WORLD_CHUNK_SIZE_Z * 0.5f;
-    float dist_sq = (cx - cam_x) * (cx - cam_x) + (cz - cam_z) * (cz - cam_z);
-
-    if (VoxelChunk_HasRenderPass(chunk, SOLID) && chunk->solid_model)
-      arrput(g_solid_draw_entries, ((ChunkSortEntry){chunk, dist_sq}));
-    if (VoxelChunk_HasRenderPass(chunk, CUTOUT) && chunk->cutout_model)
-      arrput(g_cutout_draw_entries, ((ChunkSortEntry){chunk, dist_sq}));
-    if (VoxelChunk_HasRenderPass(chunk, TRANSLUCENT_SOLID) && chunk->translucent_solid_model)
-      arrput(g_translucent_solid_draw_entries, ((ChunkSortEntry){chunk, dist_sq}));
-    if (VoxelChunk_HasRenderPass(chunk, TRANSLUCENT) && chunk->translucent_model)
-      arrput(g_translucent_draw_entries, ((ChunkSortEntry){chunk, dist_sq}));
+    Vector3 position = {(float)(chunk->cx * WORLD_CHUNK_SIZE_X), 0.0f,
+                        (float)(chunk->cz * WORLD_CHUNK_SIZE_Z)};
+    float dx = position.x + WORLD_CHUNK_SIZE_X * 0.5f - camera_position.x;
+    float dz = position.z + WORLD_CHUNK_SIZE_Z * 0.5f - camera_position.z;
+    float distance_sq = dx * dx + dz * dz;
+    for (int pass = 0; pass < CHUNK_PASS_COUNT; pass++) {
+      if (entry->models[pass]) {
+        arrput(draw_entries[pass], ((ChunkSortEntry){entry->models[pass], position, distance_sq}));
+      }
+    }
   }
 }
 
-static void sort_chunks(ChunkSortEntry *entries, ptrdiff_t count, bool front_to_back) {
+static void draw_pass(ChunkRenderPass pass, bool front_to_back, Color tint) {
+  ChunkSortEntry *entries = draw_entries[pass];
+  ptrdiff_t count = arrlen(entries);
   if (count > 1) {
-    qsort(entries, (size_t)count, sizeof(ChunkSortEntry),
-          front_to_back ? compare_chunk_solid : compare_chunk_translucent);
+    qsort(entries, (size_t)count, sizeof(*entries),
+          front_to_back ? compare_front_to_back : compare_back_to_front);
   }
-}
-
-/*
- * Render pipeline: see docs/RENDERING.md for full documentation on
- * pass architecture, GL state, shaders, and raylib integration.
- */
-static void draw_chunk_models(ChunkSortEntry *entries, ptrdiff_t count, uint8_t pass, Color tint) {
   for (ptrdiff_t i = 0; i < count; i++) {
-    Chunk *chunk = entries[i].chunk;
-    Model *model = *(Model **)Chunk_ModelSlot(chunk, pass);
-    if (model == NULL)
-      continue;
-    Vector3 pos = {(float)(chunk->cx * WORLD_CHUNK_SIZE_X), 0.0f,
-                   (float)(chunk->cz * WORLD_CHUNK_SIZE_Z)};
-    DrawModel(*model, pos, 1.0f, tint);
+    DrawModel(*entries[i].model, entries[i].position, 1.0f, tint);
   }
-}
-
-static Color make_ambient_tint(unsigned char ambient, unsigned char alpha) {
-  return (Color){ambient, ambient, ambient, alpha};
-}
-
-/*
- * Render pass 1: SOLID
- * Depth: read+write. Blend: none. Cull: back faces. Sort: front-to-back.
- */
-static void draw_solid_pass(ChunkSortEntry *entries, ptrdiff_t count, Color tint) {
-  draw_chunk_models(entries, count, SOLID, tint);
-}
-
-/*
- * Render pass 2: CUTOUT (leaves, plants)
- * Depth: read+write. Blend: none (alpha discard in shader). Cull: off. Sort: back-to-front.
- */
-static void draw_cutout_pass(ChunkSortEntry *entries, ptrdiff_t count, Color tint) {
-  rlDisableBackfaceCulling();
-  draw_chunk_models(entries, count, CUTOUT, tint);
-  rlEnableBackfaceCulling();
-}
-
-/*
- * Render pass 3: TRANSLUCENT SOLID (ice, glass)
- * Depth: read+write. Blend: alpha. Cull: off. Sort: front-to-back.
- */
-static void draw_translucent_solid_pass(ChunkSortEntry *entries, ptrdiff_t count, Color tint) {
-  rlDisableBackfaceCulling();
-  draw_chunk_models(entries, count, TRANSLUCENT_SOLID, tint);
-  rlEnableBackfaceCulling();
-}
-
-/*
- * Render pass 4: WATER (no depth write)
- * Depth: read only. Blend: alpha. Cull: off. Sort: back-to-front.
- */
-static void draw_water_pass(ChunkSortEntry *entries, ptrdiff_t count, Color tint) {
-  rlDisableBackfaceCulling();
-  rlDisableDepthMask();
-  draw_chunk_models(entries, count, TRANSLUCENT, tint);
-  rlEnableDepthMask();
-  rlEnableBackfaceCulling();
 }
 
 void World_Draw(World *world, const Camera3D *camera, float ambient_multiplier) {
-  if (!world->meshing_enabled) {
+  if (world->mode != WORLD_REPLICATED) {
     return;
   }
 
-  int cam_cx = floor_div16((int)floorf(camera->position.x));
-  int cam_cz = floor_div16((int)floorf(camera->position.z));
-  int rd = world->render_distance + 1;
-
+  collect_visible_chunks(world, camera->position);
   unsigned char a = (unsigned char)(Clamp(ambient_multiplier, 0.15f, 1.0f) * 255.0f);
-  Color opaque_tint = make_ambient_tint(a, 255);
-  Color water_tint = make_ambient_tint(a, 180);
+  Color opaque_tint = {a, a, a, 255};
+  Color water_tint = {a, a, a, 180};
 
-  collect_visible_chunks(world, cam_cx, cam_cz, camera->position.x, camera->position.z, rd);
-
-  ptrdiff_t solid_count = arrlen(g_solid_draw_entries);
-  ptrdiff_t cutout_count = arrlen(g_cutout_draw_entries);
-  ptrdiff_t tsolid_count = arrlen(g_translucent_solid_draw_entries);
-  ptrdiff_t water_count = arrlen(g_translucent_draw_entries);
-
-  sort_chunks(g_solid_draw_entries, solid_count, true);
-  sort_chunks(g_cutout_draw_entries, cutout_count, false);
-  sort_chunks(g_translucent_solid_draw_entries, tsolid_count, true);
-  sort_chunks(g_translucent_draw_entries, water_count, false);
-
-  draw_solid_pass(g_solid_draw_entries, solid_count, opaque_tint);
-  draw_cutout_pass(g_cutout_draw_entries, cutout_count, opaque_tint);
-  draw_translucent_solid_pass(g_translucent_solid_draw_entries, tsolid_count, opaque_tint);
-  draw_water_pass(g_translucent_draw_entries, water_count, water_tint);
+  draw_pass(CHUNK_PASS_SOLID, true, opaque_tint);
+  rlDisableBackfaceCulling();
+  draw_pass(CHUNK_PASS_CUTOUT, false, opaque_tint);
+  draw_pass(CHUNK_PASS_TRANSLUCENT_SOLID, true, opaque_tint);
+  rlDisableDepthMask();
+  draw_pass(CHUNK_PASS_WATER, false, water_tint);
+  rlEnableDepthMask();
+  rlEnableBackfaceCulling();
 }
 
 bool World_ApplyChunkData(World *world, int cx, int cz, const uint8_t *blocks, size_t blocks_size,
                           const uint8_t *skylight, size_t skylight_size, const uint8_t *heightmap,
                           size_t heightmap_size) {
-  Chunk *chunk;
-  int64_t key;
+  VoxelChunk *chunk;
 
   if (blocks_size != WORLD_CHUNK_VOLUME || skylight_size != WORLD_CHUNK_LIGHT_BYTES ||
       heightmap_size != (WORLD_CHUNK_SIZE_X * WORLD_CHUNK_SIZE_Z)) {
@@ -912,13 +758,12 @@ bool World_ApplyChunkData(World *world, int cx, int cz, const uint8_t *blocks, s
 
   chunk = World_GetChunk(world, cx, cz);
   if (chunk == NULL) {
-    chunk = (Chunk *)calloc(1, sizeof(Chunk));
+    chunk = (VoxelChunk *)calloc(1, sizeof(VoxelChunk));
     if (chunk == NULL) {
       return false;
     }
-    Chunk_Init(chunk, cx, cz);
-    key = make_chunk_key(cx, cz);
-    voxel_chunkmap_put(&world->chunks, key, chunk);
+    VoxelChunk_Init(chunk, cx, cz);
+    hmputs(world->chunks, ((WorldChunkEntry){.key = make_chunk_key(cx, cz), .value = chunk}));
   }
 
   memcpy(chunk->blocks, blocks, blocks_size);
@@ -927,8 +772,8 @@ bool World_ApplyChunkData(World *world, int cx, int cz, const uint8_t *blocks, s
 
   VoxelChunk_SetState(chunk, GENERATED);
   VoxelChunk_UnsetState(chunk, LIGHTDIRTY);
-  if (world->meshing_enabled) {
-    World_MarkNeighborsDirty(world, cx, cz);
+  if (world->mode == WORLD_REPLICATED) {
+    world_mark_neighbors_dirty(world, cx, cz);
   } else {
     VoxelChunk_UnsetState(chunk, DIRTY);
   }
@@ -938,7 +783,7 @@ bool World_ApplyChunkData(World *world, int cx, int cz, const uint8_t *blocks, s
 
 bool World_ApplyBlockDelta(World *world, int x, int y, int z, uint8_t block_id, uint8_t skylight) {
   int cx, cz, lx, lz;
-  Chunk *chunk;
+  VoxelChunk *chunk;
 
   if (y < 0 || y >= WORLD_MAX_HEIGHT) {
     return false;
@@ -953,9 +798,9 @@ bool World_ApplyBlockDelta(World *world, int x, int y, int z, uint8_t block_id, 
     return false;
   }
 
-  Chunk_SetBlock(chunk, lx, y, lz, block_id);
-  Chunk_SetSkyLight(chunk, lx, y, lz, skylight);
-  Chunk_RecomputeHeightColumn(chunk, lx, lz);
+  VoxelChunk_SetBlock(chunk, lx, y, lz, block_id);
+  VoxelChunk_SetSkyLight(chunk, lx, y, lz, skylight);
+  VoxelChunk_RecomputeHeightColumn(chunk, lx, lz, Block_Opacity);
 
   world_mark_block_edit_dirty(world, cx, cz, lx, lz);
 
@@ -963,23 +808,14 @@ bool World_ApplyBlockDelta(World *world, int x, int y, int z, uint8_t block_id, 
 }
 
 bool World_RemoveChunk(World *world, int cx, int cz) {
-  int64_t key;
-  Chunk *chunk;
-
-  key = make_chunk_key(cx, cz);
-  chunk = voxel_chunkmap_get(world->chunks, key);
-  if (chunk == NULL) {
+  int64_t key = make_chunk_key(cx, cz);
+  WorldChunkEntry *entry = world_find_chunk(world->chunks, key);
+  if (!entry)
     return false;
-  }
 
-  Chunk_Shutdown(chunk);
-  free(chunk);
-  voxel_chunkmap_remove(&world->chunks, key);
-  hmdel(world->dirty_chunk_key_set, key);
+  world_free_chunk(entry);
+  hmdel(world->chunks, key);
   return true;
 }
 
-void World_SetTime(World *world, float world_time) {
-  world->world_time = world_time;
-  update_ambient_darkness(world);
-}
+void World_SetTime(World *world, float world_time) { world->world_time = world_time; }

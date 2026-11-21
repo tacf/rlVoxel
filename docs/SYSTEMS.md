@@ -1,5 +1,26 @@
 # Game Systems Tech Details
 
+## World and chunks
+
+Both local singleplayer and multiplayer use a server world and a replicated
+client world. Each `World` has one mode.
+
+- `World_InitServer()` sets up terrain generation and skylight propagation.
+  The server loads, generates, and saves chunks and advances world time.
+- `World_InitReplicated()` records the terrain atlas and builds the lighting
+  lookup table. The client receives chunk data, block deltas, unloads, and
+  world time. It rebuilds meshes as chunks change.
+
+`VoxelChunk` holds blocks, packed skylight, the heightmap, and chunk flags.
+`World` owns the loaded chunk map and releases each chunk's draw models before
+calling `VoxelChunk_Shutdown(chunk)`. That function releases the voxel buffers.
+
+Full chunk updates queue background remeshing. Block edits queue the affected
+chunks at higher priority, including the diagonal neighbor for a corner edit.
+The client processes the priority queue first.
+
+See the [rendering pipeline](RENDERING.md) and [world saves](WORLD_SAVES.md).
+
 ## Clouds
 
 ### Overview
@@ -66,12 +87,7 @@ Coloring:
 - Brightness tint is derived from ambient (`220 + 35 * ambient_multiplier`).
 - Alpha comes from `cloud_opacity` (`cloud_opacity * 255`).
 
-Cloud pass order is sky-first in `game_draw_world_pass()`:
-
-- `Clouds_Draw(...)`
-- `World_Draw(...)`
-
-So terrain draws over clouds naturally.
+`Game_Draw()` draws clouds before terrain so terrain draws over them.
 
 ### Tuning Knobs
 

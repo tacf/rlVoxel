@@ -103,7 +103,9 @@ This project is open to contributions as it should. The main 'rules' are
 
 I've tried to split this into a "Game" and a "Library".
 
-- The library should contain the functionality to work with voxel. If you want to implement a specific technic try to provide an API through there
+- The game world schedules chunk mesh rebuilds. Its mesher calls `libvoxel` to generate vertices,
+  texture coordinates, and colors, then uploads that data as raylib meshes. The world owns the resulting
+  models.
 - The game is supposed to be able to show case tecniques with either compile flags or with in game toggles
   if at some point this becomes unsustainable we can simply split into several games/examples
 
@@ -148,7 +150,7 @@ Project wise some design choices were made
 
 ## Systems Documentation
 
-Check [docs/SYSTEMS.md](docs/SYSTEMS.md)
+See [game systems](docs/SYSTEMS.md) and the [rendering pipeline](docs/RENDERING.md).
 
 ## UI Documentation
 
@@ -160,10 +162,7 @@ Check [docs/NETWORKING.md](docs/NETWORKING.md)
 
 ## Movement Sync Documentation
 
-Movement sync is now documented inside [docs/NETWORKING.md](docs/NETWORKING.md) under the
-**Movement Sync (v1)** section.
-
-Legacy index page: [docs/MOVEMENT_SYNC.md](docs/MOVEMENT_SYNC.md)
+See [Movement sync (v2)](docs/NETWORKING.md#movement-sync-v2).
 
 ## Network Profiler Documentation
 

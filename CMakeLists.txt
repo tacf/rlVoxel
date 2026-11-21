@@ -70,20 +70,17 @@ add_subdirectory(raylib-cimgui)
 set(RUNTIME_SOURCES
     src/gfx/clouds.c
     src/gfx/renderer.c
-    src/gfx/shader_paths.c
     src/gfx/selection_highlight.c
     src/ui/font_atlas.c
     src/ui/clay_render.c
     src/ui/hud.c
     src/ui/menu.c
-    src/ui/text_edit.c
     src/game/game.c
     src/game/game_input.c
     src/game/player.c
     src/game/raycast.c
     src/physics/physics.c
     src/world/blocks.c
-    src/world/chunk.c
     src/world/world.c
     src/world/world_save.c
     src/world/worldgen.c
@@ -95,7 +92,6 @@ set(RUNTIME_SOURCES
     src/profiling/profiler_renderer.c
     src/diagnostics/telemetry.c
     src/diagnostics/net_profiler.c
-    src/diagnostics/process_stats.c
     src/server/server_core.c
 )
 

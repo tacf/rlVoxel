@@ -2,8 +2,7 @@
 #include "voxel/chunk.h"
 #include "world/world.h"
 #include "world/blocks.h"
-#include "world/chunk.h"
-#include "gfx/shader_paths.h"
+#include "gfx/renderer.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -47,11 +46,7 @@ static void mesher_apply_geometry_snap_uniforms(Shader shader) {
 static MesherShader *const all_shaders[] = {&cutout_shader, &opaque_ao_shader, &translucent_shader};
 
 static void load_shader(MesherShader *entry) {
-  char vs_path[256];
-  char fs_path[256];
-  ShaderPaths_Resolve(vs_path, sizeof(vs_path), entry->vs_name);
-  ShaderPaths_Resolve(fs_path, sizeof(fs_path), entry->fs_name);
-  entry->shader = LoadShader(vs_path, fs_path);
+  entry->shader = Renderer_LoadShader(entry->vs_name, entry->fs_name);
   entry->loaded = true;
 }
 
@@ -121,16 +116,17 @@ static int cb_get_world_skylight(void *world_data, int wx, int y, int wz) {
   return World_GetSkyLight(world, wx, y, wz);
 }
 
-static void assign_model_to_chunk(World *world, VoxelMeshData *mesh_data, Chunk *chunk,
-                                  uint8_t pass, Shader shader) {
-  void **model_slot = Chunk_ModelSlot(chunk, pass);
-
-  if (VoxelChunk_HasRenderPass(chunk, pass) && *model_slot) {
-    UnloadModel(*(Model *)*model_slot);
-    free(*model_slot);
-    *model_slot = NULL;
+void Mesher_UnloadModel(Model **model) {
+  if (*model) {
+    UnloadModel(**model);
+    free(*model);
+    *model = NULL;
   }
-  VoxelChunk_DisableRenderPass(chunk, pass);
+}
+
+static void rebuild_model(World *world, VoxelMeshData *mesh_data, Model **model_slot,
+                          Shader shader) {
+  Mesher_UnloadModel(model_slot);
 
   if (mesh_data->vertex_count == 0) {
     return;
@@ -175,10 +171,10 @@ static void assign_model_to_chunk(World *world, VoxelMeshData *mesh_data, Chunk 
   }
   *allocated_model = model;
   *model_slot = allocated_model;
-  VoxelChunk_EnableRenderPass(chunk, pass);
 }
 
-void Mesher_RebuildChunk(struct World *world, Chunk *chunk) {
+void Mesher_RebuildChunk(World *world, const VoxelChunk *chunk,
+                         Model *models[CHUNK_PASS_COUNT]) {
   VoxelMesherConfig config = {
       .chunk_size_x = WORLD_CHUNK_SIZE_X,
       .chunk_size_y = WORLD_MAX_HEIGHT,
@@ -202,11 +198,11 @@ void Mesher_RebuildChunk(struct World *world, Chunk *chunk) {
   VoxelMesher_BuildChunk(chunk, &g_block_registry, &config, &callbacks, &solid_mesh, &cutout_mesh,
                          &translucent_solid_mesh, &water_mesh);
 
-  assign_model_to_chunk(world, &solid_mesh, chunk, SOLID, get_opaque_ao_shader());
-  assign_model_to_chunk(world, &cutout_mesh, chunk, CUTOUT, get_shader(&cutout_shader));
-  assign_model_to_chunk(world, &translucent_solid_mesh, chunk, TRANSLUCENT_SOLID,
-                        get_shader(&translucent_shader));
-  assign_model_to_chunk(world, &water_mesh, chunk, TRANSLUCENT, get_shader(&translucent_shader));
+  rebuild_model(world, &solid_mesh, &models[CHUNK_PASS_SOLID], get_opaque_ao_shader());
+  rebuild_model(world, &cutout_mesh, &models[CHUNK_PASS_CUTOUT], get_shader(&cutout_shader));
+  Shader translucent = get_shader(&translucent_shader);
+  rebuild_model(world, &translucent_solid_mesh, &models[CHUNK_PASS_TRANSLUCENT_SOLID], translucent);
+  rebuild_model(world, &water_mesh, &models[CHUNK_PASS_WATER], translucent);
 
   VoxelMeshData_Free(&solid_mesh);
   VoxelMeshData_Free(&cutout_mesh);

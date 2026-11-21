@@ -6,12 +6,27 @@
 #include <stdint.h>
 
 #include <raylib.h>
-#include <voxel/chunkmap.h>
+#include <voxel/chunk.h>
 
-#include "world/chunk.h"
 #include "world/lighting.h"
 #include "world/worldgen.h"
 #include "world/world_save.h"
+
+static inline int64_t make_chunk_key(int cx, int cz) {
+  /* Multiplication avoids shifting a negative coordinate. */
+  return (int64_t)cx * INT64_C(4294967296) + (uint32_t)cz;
+}
+
+static inline int floor_div16(int x) {
+  /* Round negative coordinates down to the containing chunk. */
+  return x / 16 - (x % 16 < 0);
+}
+
+typedef enum WorldMode {
+  WORLD_UNINITIALIZED,
+  WORLD_SERVER,
+  WORLD_REPLICATED
+} WorldMode;
 
 /**
  * The World manages all chunks and provides block-level operations.
@@ -19,13 +34,10 @@
  */
 typedef struct World {
   /** Hash map of loaded chunks */
-  VoxelChunkMap chunks;
+  struct WorldChunkEntry *chunks;
 
   /** Number of chunks to render in each direction from player */
   int render_distance;
-
-  /** World seed for terrain generation */
-  int64_t seed;
 
   /** Terrain generator */
   WorldGen generator;
@@ -56,14 +68,7 @@ typedef struct World {
   /** Current world time (in ticks, cycles every 24000) */
   float world_time;
 
-  /** Base ambient light level (0-15) */
-  int ambient_darkness;
-
-  /** True when this world performs simulation-side chunk management/generation. */
-  bool authoritative_mode;
-
-  /** True when this world runs meshing and supports draw passes. */
-  bool meshing_enabled;
+  WorldMode mode;
 
   char save_directory[WORLD_SAVE_PATH_SIZE];
   char storage_error[WORLD_SAVE_ERROR_SIZE];
@@ -105,13 +110,13 @@ void World_Draw(World *world, const Camera3D *camera, float ambient_multiplier);
 /**
  * Gets a chunk by coordinates, or NULL if not loaded.
  */
-Chunk *World_GetChunk(World *world, int cx, int cz);
-const Chunk *World_GetChunkConst(const World *world, int cx, int cz);
+VoxelChunk *World_GetChunk(World *world, int cx, int cz);
+const VoxelChunk *World_GetChunkConst(const World *world, int cx, int cz);
 
 /**
  * Gets an existing chunk or creates a new one if not loaded.
  */
-Chunk *World_GetOrCreateChunk(World *world, int cx, int cz);
+VoxelChunk *World_GetOrCreateChunk(World *world, int cx, int cz);
 
 /**
  * Gets the block ID at world coordinates.
@@ -140,27 +145,6 @@ int World_GetSkyLight(const World *world, int x, int y, int z);
  * Sets the skylight value (0-15) at coordinates.
  */
 void World_SetSkyLight(World *world, int x, int y, int z, int value);
-
-/**
- * Marks a chunk as needing mesh rebuild.
- */
-void World_MarkChunkDirty(World *world, int cx, int cz);
-
-/**
- * Marks a chunk for high-priority mesh rebuild.
- * Priority queue entries are consumed before normal queue entries.
- */
-void World_MarkChunkDirtyPriority(World *world, int cx, int cz);
-
-/**
- * Marks a chunk and its 4 neighbors as needing mesh rebuild.
- */
-void World_MarkNeighborsDirty(World *world, int cx, int cz);
-
-/**
- * Marks a chunk and its 4 neighbors for high-priority mesh rebuild.
- */
-void World_MarkNeighborsDirtyPriority(World *world, int cx, int cz);
 
 /**
  * Checks if a block position contains a solid block.

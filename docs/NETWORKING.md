@@ -67,6 +67,10 @@ How it works:
 
 So even offline singleplayer goes through the network layer, keeping behavior consistent between modes.
 
+In either mode, the server owns terrain generation, lighting, and saves. The
+client applies chunk data, block deltas, and unloads to its replicated world.
+See [world and chunks](SYSTEMS.md#world-and-chunks).
+
 ## Dedicated server
 
 In multiplayer:
@@ -187,24 +191,31 @@ There's **no camera-look smoothing** here.
 
 ### Every tick
 
-The client:
+1. The client processes incoming network events.
+2. It stores the current input command for replay and sends `C2S_InputCmd` when
+   action buttons, block selection, gameplay mode, or fly state change.
+   Survival break pulses can also trigger a send.
+3. Predicts local movement and stores the predicted position for the current tick.
+4. Sends `C2S_PlayerMove` when movement changes beyond the configured thresholds
+   or the player's ground state changes.
 
-1. processes incoming network events first
-2. predicts local player movement
-3. sends `C2S_PlayerMove`
-4. sends `C2S_InputCmd` when something meaningful changes, plus occasional keepalive updates
-5. stores a prediction sample keyed by the current tick id
+Both streams send an initial packet and a keepalive after 20 ticks without a
+successful send. Each stream uses the tick on its last successfully sent packet.
 
 ### When `S2C_PlayerState` arrives
 
-The client:
+When several states arrive in one tick, the client reconciles only the newest.
 
-1. uses `input_tick_id` to find the matching point in its prediction history
-2. checks whether the difference is tiny or meaningful
-3. if tiny, treats the state as acknowledged and moves on
-4. if meaningful, resets to the authoritative server state and replays any unacknowledged predicted inputs
+1. Ignores acknowledgments older than the last applied one.
+2. Keeps the local position for repeated acknowledgments or small position
+   differences. It still applies server velocity, ground state, and world time.
+3. For the first state, a missing prediction, or a larger difference, applies the
+   authoritative position and replays any available input commands after
+   `input_tick_id`.
 
-Short version: predict first, correct when the server disagrees.
+The client keeps separate 256-entry histories for input commands and predicted
+positions. Reconciliation reads the commands and can replace predicted positions
+while replaying them.
 
 ---
 
@@ -331,5 +342,4 @@ Main integration points:
 
 ## Extra docs
 
-- Movement sync overview: `docs/MOVEMENT_SYNC.md`
 - Network diagnostics and profiler: `docs/NET_PROFILER.md`

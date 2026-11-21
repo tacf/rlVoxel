@@ -136,16 +136,9 @@ static void close_escape_menu(Game *game) {
   }
 }
 
-static void game_reset_prediction_history(Game *game) {
-  memset(game->prediction_history, 0, sizeof(game->prediction_history));
-  memset(game->input_history, 0, sizeof(game->input_history));
-}
-
 static void game_reset_send_state(Game *game) {
   game->has_last_sent_move = false;
-  game->last_sent_move_tick_id = 0u;
   game->has_last_sent_input_cmd = false;
-  game->last_sent_input_tick_id = 0u;
   game->last_survival_break_send_tick = 0u;
 }
 
@@ -153,7 +146,8 @@ static void game_reset_session_state(Game *game) {
   game->has_authoritative_state = false;
   game->last_authoritative_tick = 0;
   game_reset_send_state(game);
-  game_reset_prediction_history(game);
+  memset(game->prediction_history, 0, sizeof(game->prediction_history));
+  memset(game->input_history, 0, sizeof(game->input_history));
 }
 
 static void game_record_send(const Game *game, NetMessageType type, uint32_t sequence,
@@ -191,20 +185,23 @@ static bool game_send_input(Game *game, const GameplayInputCmd *cmd) {
     return false;
   }
   game_record_send(game, NET_MSG_C2S_INPUT_CMD, sequence, 1u, cmd->tick_id);
+  game->last_sent_input_cmd = *cmd;
+  game->has_last_sent_input_cmd = true;
   return true;
 }
 
-static bool game_send_player_move(Game *game, const NetPlayerMove *move) {
+static void game_send_player_move(Game *game, const NetPlayerMove *move) {
   if (!game->connected || !game->welcome_received) {
-    return false;
+    return;
   }
 
   uint32_t sequence = game->network_sequence++;
   if (!Net_SendPlayerMove(game->net, sequence, game->network_tick_counter, move)) {
-    return false;
+    return;
   }
   game_record_send(game, NET_MSG_C2S_PLAYER_MOVE, sequence, 1u, move->tick_id);
-  return true;
+  game->last_sent_move = *move;
+  game->has_last_sent_move = true;
 }
 
 static bool game_input_cmd_semantic_equal(const GameplayInputCmd *a, const GameplayInputCmd *b) {
@@ -218,26 +215,10 @@ static bool game_input_cmd_semantic_equal(const GameplayInputCmd *a, const Gamep
 }
 
 static bool game_should_send_input(const Game *game, const GameplayInputCmd *cmd) {
-  uint32_t ticks_since_last_send;
-
-  if (!game->has_last_sent_input_cmd) {
-    return true;
-  }
-
-  /* Action commands are sparse; movement continuity is handled by C2S_PlayerMove. */
-
-  if (!game_input_cmd_semantic_equal(cmd, &game->last_sent_input_cmd)) {
-    return true;
-  }
-
-  ticks_since_last_send = cmd->tick_id - game->last_sent_input_tick_id;
-  return ticks_since_last_send >= GAME_INPUT_KEEPALIVE_TICKS;
-}
-
-static void game_mark_input_sent(Game *game, const GameplayInputCmd *cmd) {
-  game->last_sent_input_cmd = *cmd;
-  game->last_sent_input_tick_id = cmd->tick_id;
-  game->has_last_sent_input_cmd = true;
+  /* Movement has its own message. Compare action inputs and allow keepalives. */
+  const GameplayInputCmd *last = &game->last_sent_input_cmd;
+  return !game->has_last_sent_input_cmd || !game_input_cmd_semantic_equal(cmd, last) ||
+         cmd->tick_id - last->tick_id >= GAME_INPUT_KEEPALIVE_TICKS;
 }
 
 static void game_build_player_move(const Game *game, uint32_t tick_id, NetPlayerMove *out_move) {
@@ -267,24 +248,9 @@ static bool game_player_move_semantic_equal(const NetPlayerMove *a, const NetPla
 }
 
 static bool game_should_send_player_move(const Game *game, const NetPlayerMove *move) {
-  uint32_t ticks_since_last_send;
-
-  if (!game->has_last_sent_move) {
-    return true;
-  }
-
-  if (!game_player_move_semantic_equal(move, &game->last_sent_move)) {
-    return true;
-  }
-
-  ticks_since_last_send = move->tick_id - game->last_sent_move_tick_id;
-  return ticks_since_last_send >= GAME_MOVE_KEEPALIVE_TICKS;
-}
-
-static void game_mark_player_move_sent(Game *game, const NetPlayerMove *move) {
-  game->last_sent_move = *move;
-  game->last_sent_move_tick_id = move->tick_id;
-  game->has_last_sent_move = true;
+  const NetPlayerMove *last = &game->last_sent_move;
+  return !game->has_last_sent_move || !game_player_move_semantic_equal(move, last) ||
+         move->tick_id - last->tick_id >= GAME_MOVE_KEEPALIVE_TICKS;
 }
 
 static float game_network_tick_dt(const Game *game) {
@@ -301,7 +267,6 @@ static const PredictedPlayerSample *game_prediction_find(const Game *game, uint3
 
 static void game_store_input_cmd(Game *game, const GameplayInputCmd *cmd) {
   game->input_history[cmd->tick_id % GAME_INPUT_HISTORY_SIZE] = (GameplayInputHistoryEntry){
-      .tick_id = cmd->tick_id,
       .cmd = *cmd,
       .valid = true,
   };
@@ -309,15 +274,13 @@ static void game_store_input_cmd(Game *game, const GameplayInputCmd *cmd) {
 
 static const GameplayInputCmd *game_find_input_cmd(const Game *game, uint32_t tick_id) {
   const GameplayInputHistoryEntry *slot = &game->input_history[tick_id % GAME_INPUT_HISTORY_SIZE];
-  return (slot->valid && slot->tick_id == tick_id) ? &slot->cmd : NULL;
+  return (slot->valid && slot->cmd.tick_id == tick_id) ? &slot->cmd : NULL;
 }
 
 static void game_store_prediction_sample(Game *game, uint32_t tick_id) {
   game->prediction_history[tick_id % GAME_PREDICTION_HISTORY_SIZE] = (PredictedPlayerSample){
       .tick_id = tick_id,
       .position = game->player.position,
-      .velocity = game->player.velocity,
-      .on_ground = game->player.on_ground,
       .valid = true,
   };
 }
@@ -678,25 +641,6 @@ static void game_draw_target_block_highlight(Game *game, const Camera3D *camera)
   }
 }
 
-typedef struct GameWorldPassContext {
-  Game *game;
-  float ambient;
-} GameWorldPassContext;
-
-static void game_draw_world_pass(void *ctx, const Camera3D *camera) {
-  GameWorldPassContext *pass = (GameWorldPassContext *)ctx;
-  if (pass->game->clouds_enabled) {
-    Clouds_Draw(&pass->game->clouds, camera, pass->ambient);
-  }
-  World_Draw(&pass->game->world, camera, pass->ambient);
-  game_draw_target_block_highlight(pass->game, camera);
-}
-
-static void game_draw_hud_pass(void *ctx) {
-  Game *game = (Game *)ctx;
-  Game_DrawHUD(game);
-}
-
 static void game_draw_debug_ui(Game *game) {
   if (!game->show_debug_menu) {
     return;
@@ -733,11 +677,6 @@ static void game_draw_debug_ui(Game *game) {
   }
 
   rligEnd();
-}
-
-static void game_draw_debug_ui_pass(void *ctx) {
-  Game *game = (Game *)ctx;
-  game_draw_debug_ui(game);
 }
 
 bool Game_Init(Game *game, int64_t seed, int render_distance, const char *connect_host,
@@ -1077,22 +1016,17 @@ void Game_Tick(Game *game, const GameInputSnapshot *input, float tick_dt) {
   }
 
   if (game->welcome_received) {
-    bool should_send_input;
-    bool should_send_move;
     game_store_input_cmd(game, &gameplay_cmd);
-    should_send_input = force_break_pulse || game_should_send_input(game, &gameplay_cmd);
-    if (should_send_input && game_send_input(game, &gameplay_cmd)) {
-      game_mark_input_sent(game, &gameplay_cmd);
-      if (force_break_pulse) {
+    if (force_break_pulse || game_should_send_input(game, &gameplay_cmd)) {
+      bool sent = game_send_input(game, &gameplay_cmd);
+      if (sent && force_break_pulse)
         game->last_survival_break_send_tick = gameplay_cmd.tick_id;
-      }
     }
     game_predict_local_player(game, &gameplay_cmd, tick_dt);
 
     game_build_player_move(game, gameplay_cmd.tick_id, &player_move);
-    should_send_move = game_should_send_player_move(game, &player_move);
-    if (should_send_move && game_send_player_move(game, &player_move)) {
-      game_mark_player_move_sent(game, &player_move);
+    if (game_should_send_player_move(game, &player_move)) {
+      game_send_player_move(game, &player_move);
     }
   }
 
@@ -1141,13 +1075,6 @@ void Game_ApplyFrameLook(Game *game, GameInputSnapshot *frame_input) {
 void Game_Draw(Game *game, float alpha) {
   Profiler_BeginSection("Render");
 
-  int snap_downscale = (game->pixel_look_enabled && game->renderer.pixelate_downscale > 1)
-                           ? game->renderer.pixelate_downscale
-                           : 1;
-  float snap_width = (float)((GetScreenWidth() + snap_downscale - 1) / snap_downscale);
-  float snap_height = (float)((GetScreenHeight() + snap_downscale - 1) / snap_downscale);
-  Mesher_SetGeometryPixelSnapResolution(snap_width, snap_height);
-
   sync_camera_interpolated(game, alpha);
 
   float ambient = World_GetAmbientMultiplier(&game->world);
@@ -1158,21 +1085,25 @@ void Game_Draw(Game *game, float alpha) {
       255,
   };
 
-  GameWorldPassContext world_pass = {
-      .game = game,
-      .ambient = ambient,
-  };
+  if (Renderer_BeginWorld(&game->renderer, game->camera, sky_color)) {
+    Texture2D target = game->renderer.target.texture;
+    Mesher_SetGeometryPixelSnapResolution((float)target.width, (float)target.height);
+    if (game->clouds_enabled) {
+      Clouds_Draw(&game->clouds, &game->camera, ambient);
+    }
+    World_Draw(&game->world, &game->camera, ambient);
+    game_draw_target_block_highlight(game, &game->camera);
+    Renderer_PresentWorld(&game->renderer, sky_color);
 
-  RendererFrameCallbacks callbacks = {
-      .draw_world = game_draw_world_pass,
-      .world_ctx = &world_pass,
-      .draw_hud = game_draw_hud_pass,
-      .hud_ctx = game,
-      .draw_ui = game_draw_debug_ui_pass,
-      .ui_ctx = game,
-  };
+    Profiler_BeginSection("HUD");
+    Game_DrawHUD(game);
+    Profiler_EndSection();
 
-  Renderer_DrawFrame(&game->renderer, &game->camera, sky_color, &callbacks);
+    Profiler_BeginSection("ImGui");
+    game_draw_debug_ui(game);
+    Profiler_EndSection();
+    EndDrawing();
+  }
 
   Profiler_EndSection();
 }

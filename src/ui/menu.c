@@ -1,7 +1,6 @@
 #include "ui/menu.h"
 #include "raylib.h"
 #include "ui/clay_render.h"
-#include "ui/text_edit.h"
 #include "world/world_save.h"
 
 #include <errno.h>
@@ -91,7 +90,7 @@ static void field_overlay(float x, float width, Clay_Color color) {
                      .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT}}) {}
 }
 
-static void build_text_field(Clay_ElementId id, const char *text, const TextEdit *edit,
+static void build_text_field(Clay_ElementId id, const char *text, const MenuTextEdit *edit,
                              bool focused, Font *font, double blink_start) {
   float caret_x = prefix_width(font, text, edit->cursor);
   Clay_ScrollContainerData scroll = Clay_GetScrollContainerData(id);
@@ -128,49 +127,134 @@ static void build_text_field(Clay_ElementId id, const char *text, const TextEdit
   }
 }
 
+typedef enum TextEditMovement {
+  TEXT_EDIT_LEFT,
+  TEXT_EDIT_RIGHT,
+  TEXT_EDIT_HOME,
+  TEXT_EDIT_END
+} TextEditMovement;
+
+/* Positions are byte offsets. Movement skips UTF-8 continuation bytes. */
+static size_t previous_character(const char *text, size_t position) {
+  if (position)
+    position--;
+  while (position && ((unsigned char)text[position] & 0xc0) == 0x80)
+    position--;
+  return position;
+}
+
+static size_t next_character(const char *text, size_t position) {
+  if (text[position])
+    position++;
+  while (((unsigned char)text[position] & 0xc0) == 0x80)
+    position++;
+  return position;
+}
+
+static void text_edit_reset(MenuTextEdit *edit, const char *text) {
+  size_t length = strlen(text);
+  *edit = (MenuTextEdit){.cursor = length, .anchor = length};
+}
+
+static void text_edit_move(MenuTextEdit *edit, const char *text, TextEditMovement movement,
+                           bool extend_selection) {
+  bool selected = edit->cursor != edit->anchor;
+  switch (movement) {
+  case TEXT_EDIT_LEFT:
+    edit->cursor = selected && !extend_selection
+                       ? (edit->cursor < edit->anchor ? edit->cursor : edit->anchor)
+                       : previous_character(text, edit->cursor);
+    break;
+  case TEXT_EDIT_RIGHT:
+    edit->cursor = selected && !extend_selection
+                       ? (edit->cursor > edit->anchor ? edit->cursor : edit->anchor)
+                       : next_character(text, edit->cursor);
+    break;
+  case TEXT_EDIT_HOME:
+    edit->cursor = 0;
+    break;
+  case TEXT_EDIT_END:
+    edit->cursor = strlen(text);
+    break;
+  }
+  if (!extend_selection)
+    edit->anchor = edit->cursor;
+}
+
+static void text_edit_select_all(MenuTextEdit *edit, const char *text) {
+  *edit = (MenuTextEdit){.cursor = strlen(text), .anchor = 0};
+}
+
+static bool text_edit_insert(MenuTextEdit *edit, char *text, size_t capacity, char character) {
+  size_t start = edit->cursor < edit->anchor ? edit->cursor : edit->anchor;
+  size_t end = edit->cursor > edit->anchor ? edit->cursor : edit->anchor;
+  size_t length = strlen(text);
+  size_t retained = length - (end - start);
+  if (retained + 1 >= capacity)
+    return false;
+  memmove(text + start + 1, text + end, length - end + 1);
+  text[start] = character;
+  edit->cursor = edit->anchor = start + 1;
+  return true;
+}
+
+static bool text_edit_delete(MenuTextEdit *edit, char *text, bool backwards) {
+  size_t start = edit->cursor < edit->anchor ? edit->cursor : edit->anchor;
+  size_t end = edit->cursor > edit->anchor ? edit->cursor : edit->anchor;
+  if (start == end) {
+    if (backwards)
+      start = previous_character(text, start);
+    else
+      end = next_character(text, end);
+  }
+  if (start == end)
+    return false;
+  memmove(text + start, text + end, strlen(text) - end + 1);
+  edit->cursor = edit->anchor = start;
+  return true;
+}
+
 static bool key_pressed_or_repeated(int key) {
   return IsKeyPressed(key) || IsKeyPressedRepeat(key);
 }
 
-static bool edit_text(TextEdit *edit, char *text, size_t capacity) {
+static bool edit_text(MenuTextEdit *edit, char *text, size_t capacity) {
   bool acted = false;
   bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
   bool control = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
   if (control && IsKeyPressed(KEY_A)) {
-    TextEdit_SelectAll(edit, text);
+    text_edit_select_all(edit, text);
     acted = true;
   }
   const int keys[] = {KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END};
   const TextEditMovement moves[] = {TEXT_EDIT_LEFT, TEXT_EDIT_RIGHT, TEXT_EDIT_HOME, TEXT_EDIT_END};
   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
     if (key_pressed_or_repeated(keys[i])) {
-      TextEdit_Move(edit, text, moves[i], shift);
+      text_edit_move(edit, text, moves[i], shift);
       acted = true;
     }
   }
   if (key_pressed_or_repeated(KEY_BACKSPACE))
-    acted |= TextEdit_Delete(edit, text, true);
+    acted |= text_edit_delete(edit, text, true);
   if (key_pressed_or_repeated(KEY_DELETE))
-    acted |= TextEdit_Delete(edit, text, false);
+    acted |= text_edit_delete(edit, text, false);
   int key;
   while ((key = GetCharPressed()) != 0) {
     if (!control && key >= 32 && key <= 126) {
-      char insert[] = {(char)key, 0};
-      acted |= TextEdit_Insert(edit, text, capacity, insert);
+      acted |= text_edit_insert(edit, text, capacity, (char)key);
     }
   }
   return acted;
 }
 
-static void place_cursor(TextEdit *edit, const char *text, Clay_ElementId id, Font *font) {
+static void place_cursor(MenuTextEdit *edit, const char *text, Clay_ElementId id, Font *font) {
   Clay_ElementData element = Clay_GetElementData(id);
   float target = GetMousePosition().x - element.boundingBox.x - 12 - scroll_offset(id).x;
-  TextEdit_Reset(edit, text);
-  TextEdit_Move(edit, text, TEXT_EDIT_HOME, false);
+  *edit = (MenuTextEdit){0};
   float left = 0;
   while (text[edit->cursor]) {
     size_t previous = edit->cursor;
-    TextEdit_Move(edit, text, TEXT_EDIT_RIGHT, false);
+    text_edit_move(edit, text, TEXT_EDIT_RIGHT, false);
     float right = prefix_width(font, text, edit->cursor);
     if (target < (left + right) / 2) {
       edit->cursor = edit->anchor = previous;
@@ -239,8 +323,8 @@ void Menu_Init(Menu *menu, const char *root, int64_t seed) {
   snprintf(menu->root, sizeof(menu->root), "%s", root);
   snprintf(menu->seed, sizeof(menu->seed), "%" PRId64, seed);
   snprintf(menu->name, sizeof(menu->name), "New World");
-  TextEdit_Reset(&menu->name_edit, menu->name);
-  TextEdit_Reset(&menu->seed_edit, menu->seed);
+  text_edit_reset(&menu->name_edit, menu->name);
+  text_edit_reset(&menu->seed_edit, menu->seed);
 }
 
 void Menu_Shutdown(Menu *menu) {
@@ -461,7 +545,7 @@ static MenuAction apply_command(Menu *menu, MenuCommand command, WorldSaveInfo *
     menu->screen = MENU_CREATE;
     menu->focused_field = 0;
     snprintf(menu->name, sizeof(menu->name), "New World");
-    TextEdit_Reset(&menu->name_edit, menu->name);
+    text_edit_reset(&menu->name_edit, menu->name);
     menu->caret_blink_start = GetTime();
     menu->error[0] = 0;
     break;
@@ -471,7 +555,7 @@ static MenuAction apply_command(Menu *menu, MenuCommand command, WorldSaveInfo *
   case COMMAND_RENAME:
     menu->screen = MENU_RENAME;
     snprintf(menu->name, sizeof(menu->name), "%s", menu->worlds[menu->selected].info.name);
-    TextEdit_Reset(&menu->name_edit, menu->name);
+    text_edit_reset(&menu->name_edit, menu->name);
     menu->caret_blink_start = GetTime();
     break;
   case COMMAND_ARCHIVE:

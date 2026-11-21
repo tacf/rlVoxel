@@ -1,21 +1,55 @@
 #include "gfx/renderer.h"
-#include "gfx/shader_paths.h"
+
+#include <stdio.h>
+#include <string.h>
 
 #include "profiling/profiler.h"
-#include "raylib.h"
-#include <stddef.h>
 
-static bool renderer_create_target(Renderer *renderer, int width, int height) {
-  if (width <= 0 || height <= 0) {
-    return false;
+static const char *shader_primary_folder(void) {
+#if defined(GRAPHICS_API_OPENGL_21)
+  return "120";
+#elif defined(GRAPHICS_API_OPENGL_ES2)
+  return "100";
+#elif defined(GRAPHICS_API_OPENGL_33) || defined(GRAPHICS_API_OPENGL_43)
+  return "330";
+#elif defined(PLATFORM_DESKTOP)
+  return "330";
+#else
+  return "100";
+#endif
+}
+
+static void resolve_shader_path(char *dst, size_t dst_size, const char *relative_path) {
+  const char *folders[] = {
+      shader_primary_folder(),
+      "330",
+      "120",
+      "100",
+  };
+  const size_t folder_count = sizeof(folders) / sizeof(folders[0]);
+
+  for (size_t i = 0; i < folder_count; i++) {
+    if (i > 0 && strcmp(folders[i], folders[i - 1]) == 0) {
+      continue;
+    }
+
+    snprintf(dst, dst_size, "assets/shaders/%s/%s", folders[i], relative_path);
+    if (FileExists(dst)) {
+      return;
+    }
   }
 
-  renderer->target = LoadRenderTexture(width, height);
-  if (renderer->target.id != 0) {
-    int filter = renderer->pixelate_enabled ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR;
-    SetTextureFilter(renderer->target.texture, filter);
-  }
-  return renderer->target.id != 0;
+  snprintf(dst, dst_size, "assets/shaders/%s", relative_path);
+}
+
+Shader Renderer_LoadShader(const char *vertex, const char *fragment) {
+  char vertex_path[256];
+  char fragment_path[256];
+  if (vertex)
+    resolve_shader_path(vertex_path, sizeof(vertex_path), vertex);
+  if (fragment)
+    resolve_shader_path(fragment_path, sizeof(fragment_path), fragment);
+  return LoadShader(vertex ? vertex_path : NULL, fragment ? fragment_path : NULL);
 }
 
 static void renderer_update_resolution_uniform(Renderer *renderer) {
@@ -51,10 +85,12 @@ static bool renderer_ensure_target_size(Renderer *renderer) {
     renderer->target = (RenderTexture2D){0};
   }
 
-  if (!renderer_create_target(renderer, width, height)) {
+  renderer->target = LoadRenderTexture(width, height);
+  if (renderer->target.id == 0) {
     return false;
   }
-
+  SetTextureFilter(renderer->target.texture,
+                   renderer->pixelate_enabled ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
   renderer_update_resolution_uniform(renderer);
   return true;
 }
@@ -62,9 +98,7 @@ static bool renderer_ensure_target_size(Renderer *renderer) {
 bool Renderer_Init(Renderer *renderer) {
   *renderer = (Renderer){0};
 
-  char fxaa_path[256];
-  ShaderPaths_Resolve(fxaa_path, sizeof(fxaa_path), "postprocessing/fxaa.fs");
-  renderer->fxaa = LoadShader(0, fxaa_path);
+  renderer->fxaa = Renderer_LoadShader(NULL, "postprocessing/fxaa.fs");
   if (renderer->fxaa.id == 0) {
     return false;
   }
@@ -105,21 +139,19 @@ void Renderer_SetPixelateEnabled(Renderer *renderer, bool enabled) {
   }
 }
 
-void Renderer_DrawFrame(Renderer *renderer, const Camera3D *camera, Color clear_color,
-                        const RendererFrameCallbacks *callbacks) {
-  if (callbacks->draw_world == NULL) {
-    return;
-  }
-
+bool Renderer_BeginWorld(Renderer *renderer, Camera3D camera, Color clear_color) {
   if (!renderer_ensure_target_size(renderer)) {
-    return;
+    return false;
   }
 
   Profiler_BeginSection("WorldRender");
   BeginTextureMode(renderer->target);
   ClearBackground(clear_color);
-  BeginMode3D(*camera);
-  callbacks->draw_world(callbacks->world_ctx, camera);
+  BeginMode3D(camera);
+  return true;
+}
+
+void Renderer_PresentWorld(const Renderer *renderer, Color clear_color) {
   EndMode3D();
   EndTextureMode();
   Profiler_EndSection();
@@ -127,7 +159,8 @@ void Renderer_DrawFrame(Renderer *renderer, const Camera3D *camera, Color clear_
   Profiler_BeginSection("PostProcess");
   BeginDrawing();
   ClearBackground(clear_color);
-  if (!renderer->pixelate_enabled && renderer->fxaa_enabled && renderer->fxaa.id != 0) {
+  bool use_fxaa = !renderer->pixelate_enabled && renderer->fxaa_enabled && renderer->fxaa.id != 0;
+  if (use_fxaa) {
     BeginShaderMode(renderer->fxaa);
   }
   DrawTexturePro(renderer->target.texture,
@@ -135,22 +168,8 @@ void Renderer_DrawFrame(Renderer *renderer, const Camera3D *camera, Color clear_
                              (float)-renderer->target.texture.height},
                  (Rectangle){0.0f, 0.0f, (float)GetScreenWidth(), (float)GetScreenHeight()},
                  (Vector2){0.0f, 0.0f}, 0.0f, WHITE);
-  if (!renderer->pixelate_enabled && renderer->fxaa_enabled && renderer->fxaa.id != 0) {
+  if (use_fxaa) {
     EndShaderMode();
   }
   Profiler_EndSection();
-
-  Profiler_BeginSection("HUD");
-  if (callbacks->draw_hud != NULL) {
-    callbacks->draw_hud(callbacks->hud_ctx);
-  }
-  Profiler_EndSection();
-
-  Profiler_BeginSection("ImGui");
-  if (callbacks->draw_ui != NULL) {
-    callbacks->draw_ui(callbacks->ui_ctx);
-  }
-  Profiler_EndSection();
-
-  EndDrawing();
 }

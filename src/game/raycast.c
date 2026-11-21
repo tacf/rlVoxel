@@ -10,7 +10,6 @@
 #include "constants.h"
 #include "raylib.h"
 #include "world/blocks.h"
-#include "world/chunk.h"
 #include "world/world.h"
 
 /**

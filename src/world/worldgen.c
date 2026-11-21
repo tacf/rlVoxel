@@ -9,7 +9,6 @@
 #include "math/noise.h"
 #include "math/random.h"
 #include "world/blocks.h"
-#include "world/chunk.h"
 
 typedef enum BiomeType {
   BIOME_RAINFOREST = 0,
@@ -47,18 +46,19 @@ static const BiomeDef BIOME_TABLE[BIOME_COUNT] = {
 
 typedef enum TreeType { TREE_OAK = 0, TREE_BIRCH, TREE_SPRUCE, TREE_PINE, TREE_LARGE_OAK } TreeType;
 
-static int chunk_world_x_min(const Chunk *chunk) { return chunk->cx * WORLD_CHUNK_SIZE_X; }
+static int chunk_world_x_min(const VoxelChunk *chunk) { return chunk->cx * WORLD_CHUNK_SIZE_X; }
 
-static int chunk_world_z_min(const Chunk *chunk) { return chunk->cz * WORLD_CHUNK_SIZE_Z; }
+static int chunk_world_z_min(const VoxelChunk *chunk) { return chunk->cz * WORLD_CHUNK_SIZE_Z; }
 
-static bool chunk_world_to_local(const Chunk *chunk, int wx, int wz, int *out_lx, int *out_lz) {
+static bool chunk_world_to_local(const VoxelChunk *chunk, int wx, int wz, int *out_lx,
+                                 int *out_lz) {
   *out_lx = wx - chunk_world_x_min(chunk);
   *out_lz = wz - chunk_world_z_min(chunk);
   return *out_lx >= 0 && *out_lx < WORLD_CHUNK_SIZE_X && *out_lz >= 0 &&
          *out_lz < WORLD_CHUNK_SIZE_Z;
 }
 
-static uint8_t chunk_get_block_world(const Chunk *chunk, int wx, int y, int wz) {
+static uint8_t chunk_get_block_world(const VoxelChunk *chunk, int wx, int y, int wz) {
   if (y < 0 || y >= WORLD_MAX_HEIGHT) {
     return BLOCK_AIR;
   }
@@ -69,10 +69,10 @@ static uint8_t chunk_get_block_world(const Chunk *chunk, int wx, int y, int wz) 
     return BLOCK_AIR;
   }
 
-  return Chunk_GetBlock(chunk, lx, y, lz);
+  return VoxelChunk_GetBlock(chunk, lx, y, lz);
 }
 
-static void chunk_set_block_world(Chunk *chunk, int wx, int y, int wz, uint8_t block_id) {
+static void chunk_set_block_world(VoxelChunk *chunk, int wx, int y, int wz, uint8_t block_id) {
   if (y < 0 || y >= WORLD_MAX_HEIGHT) {
     return;
   }
@@ -83,10 +83,10 @@ static void chunk_set_block_world(Chunk *chunk, int wx, int y, int wz, uint8_t b
     return;
   }
 
-  Chunk_SetBlock(chunk, lx, y, lz, block_id);
+  VoxelChunk_SetBlock(chunk, lx, y, lz, block_id);
 }
 
-static bool can_grow_tall_grass(const Chunk *chunk, int wx, int y, int wz) {
+static bool can_grow_tall_grass(const VoxelChunk *chunk, int wx, int y, int wz) {
   if (y <= 0 || y >= WORLD_MAX_HEIGHT) {
     return false;
   }
@@ -103,20 +103,20 @@ static bool is_tree_replaceable(uint8_t block_id) {
   return block_id == BLOCK_AIR || block_id == BLOCK_LEAVES;
 }
 
-static void set_tree_leaf(Chunk *chunk, int wx, int y, int wz) {
+static void set_tree_leaf(VoxelChunk *chunk, int wx, int y, int wz) {
   if (Block_IsOpaque(chunk_get_block_world(chunk, wx, y, wz))) {
     return;
   }
   chunk_set_block_world(chunk, wx, y, wz, BLOCK_LEAVES);
 }
 
-static void set_tree_log(Chunk *chunk, int wx, int y, int wz) {
+static void set_tree_log(VoxelChunk *chunk, int wx, int y, int wz) {
   if (is_tree_replaceable(chunk_get_block_world(chunk, wx, y, wz))) {
     chunk_set_block_world(chunk, wx, y, wz, BLOCK_LOG);
   }
 }
 
-static bool check_tree_placement(Chunk *chunk, int x, int y, int z, int tree_height,
+static bool check_tree_placement(VoxelChunk *chunk, int x, int y, int z, int tree_height,
                                  int check_radius) {
   if (!(y >= 1 && y + tree_height + 1 <= WORLD_MAX_HEIGHT)) {
     return false;
@@ -139,13 +139,13 @@ static bool check_tree_placement(Chunk *chunk, int x, int y, int z, int tree_hei
   return true;
 }
 
-static void build_tree_trunk(Chunk *chunk, int x, int y, int z, int height) {
+static void build_tree_trunk(VoxelChunk *chunk, int x, int y, int z, int height) {
   for (int trunk_y = 0; trunk_y < height; trunk_y++) {
     set_tree_log(chunk, x, y + trunk_y, z);
   }
 }
 
-static void build_oak_like_leaves(Chunk *chunk, Random *random, int x, int y, int z,
+static void build_oak_like_leaves(VoxelChunk *chunk, Random *random, int x, int y, int z,
                                   int tree_height) {
   for (int leaf_y = y - 3 + tree_height; leaf_y <= y + tree_height; leaf_y++) {
     int relative_y = leaf_y - (y + tree_height);
@@ -166,8 +166,8 @@ static void build_oak_like_leaves(Chunk *chunk, Random *random, int x, int y, in
   }
 }
 
-static void build_cone_leaves(Chunk *chunk, Random *random, int x, int y, int z, int total_height,
-                              int top_trunk_no_leaves, int max_leaf_radius) {
+static void build_cone_leaves(VoxelChunk *chunk, Random *random, int x, int y, int z,
+                              int total_height, int top_trunk_no_leaves, int max_leaf_radius) {
   int leaf_start_offset = total_height - top_trunk_no_leaves;
   int current_radius = Random_NextIntBounded(random, 2);
   int radius_target = 1;
@@ -201,7 +201,7 @@ static void build_cone_leaves(Chunk *chunk, Random *random, int x, int y, int z,
   }
 }
 
-static void build_pyramid_leaves(Chunk *chunk, int x, int y, int z, int tree_height,
+static void build_pyramid_leaves(VoxelChunk *chunk, int x, int y, int z, int tree_height,
                                  int trunk_no_leaves, int max_leaf_radius) {
   int current_leaf_radius = 0;
 
@@ -226,7 +226,7 @@ static void build_pyramid_leaves(Chunk *chunk, int x, int y, int z, int tree_hei
   }
 }
 
-static void build_large_oak_leaves(Chunk *chunk, Random *random, int x, int y, int z,
+static void build_large_oak_leaves(VoxelChunk *chunk, Random *random, int x, int y, int z,
                                    int tree_height) {
   int canopy_base = y + tree_height - 5;
   for (int leaf_y = canopy_base; leaf_y <= y + tree_height; leaf_y++) {
@@ -352,12 +352,13 @@ static BiomeType sample_biome_at(WorldGen *gen, int x, int z) {
   return biome;
 }
 
-static bool can_plant_tree(const Chunk *chunk, int x, int y, int z, int tree_height) {
+static bool can_plant_tree(const VoxelChunk *chunk, int x, int y, int z, int tree_height) {
   uint8_t ground = chunk_get_block_world(chunk, x, y - 1, z);
   return (ground == BLOCK_GRASS || ground == BLOCK_DIRT) && y < WORLD_MAX_HEIGHT - tree_height - 1;
 }
 
-static bool generate_oak_tree(Chunk *chunk, Random *random, int x, int y, int z, int min_height) {
+static bool generate_oak_tree(VoxelChunk *chunk, Random *random, int x, int y, int z,
+                              int min_height) {
   int tree_height = Random_NextIntBounded(random, 3) + min_height;
   if (!check_tree_placement(chunk, x, y, z, tree_height, 1) ||
       !can_plant_tree(chunk, x, y, z, tree_height)) {
@@ -370,7 +371,7 @@ static bool generate_oak_tree(Chunk *chunk, Random *random, int x, int y, int z,
   return true;
 }
 
-static bool generate_spruce_tree(Chunk *chunk, Random *random, int x, int y, int z) {
+static bool generate_spruce_tree(VoxelChunk *chunk, Random *random, int x, int y, int z) {
   int total_height = Random_NextIntBounded(random, 4) + 6;
   int top_trunk_no_leaves = 1 + Random_NextIntBounded(random, 2);
   int max_leaf_radius = 2 + Random_NextIntBounded(random, 2);
@@ -388,7 +389,7 @@ static bool generate_spruce_tree(Chunk *chunk, Random *random, int x, int y, int
   return true;
 }
 
-static bool generate_pine_tree(Chunk *chunk, Random *random, int x, int y, int z) {
+static bool generate_pine_tree(VoxelChunk *chunk, Random *random, int x, int y, int z) {
   int tree_height = Random_NextIntBounded(random, 5) + 7;
   int trunk_no_leaves = tree_height - Random_NextIntBounded(random, 2) - 3;
   int canopy_height = tree_height - trunk_no_leaves;
@@ -405,7 +406,7 @@ static bool generate_pine_tree(Chunk *chunk, Random *random, int x, int y, int z
   return true;
 }
 
-static bool generate_large_oak_tree(Chunk *chunk, Random *random, int x, int y, int z) {
+static bool generate_large_oak_tree(VoxelChunk *chunk, Random *random, int x, int y, int z) {
   int tree_height = 5 + Random_NextIntBounded(random, 12);
   if (!check_tree_placement(chunk, x, y, z, tree_height, 3) ||
       !can_plant_tree(chunk, x, y, z, tree_height)) {
@@ -437,7 +438,7 @@ static TreeType choose_tree_type(BiomeType biome, Random *random) {
   }
 }
 
-static bool generate_tree(TreeType type, Chunk *chunk, Random *random, int x, int y, int z) {
+static bool generate_tree(TreeType type, VoxelChunk *chunk, Random *random, int x, int y, int z) {
   switch (type) {
   case TREE_BIRCH:
     return generate_oak_tree(chunk, random, x, y, z, 5);
@@ -453,7 +454,7 @@ static bool generate_tree(TreeType type, Chunk *chunk, Random *random, int x, in
   }
 }
 
-static void generate_tall_grass_patch(Chunk *chunk, Random *random, int x, int y, int z) {
+static void generate_tall_grass_patch(VoxelChunk *chunk, Random *random, int x, int y, int z) {
   for (;;) {
     uint8_t block_id = chunk_get_block_world(chunk, x, y, z);
     if ((block_id != BLOCK_AIR && block_id != BLOCK_LEAVES) || y <= 0) {
@@ -504,7 +505,7 @@ static int tallgrass_count_for_biome(BiomeType biome) {
   return 0;
 }
 
-static void decorate_features(WorldGen *gen, Chunk *chunk) {
+static void decorate_features(WorldGen *gen, VoxelChunk *chunk) {
   int chunk_x = chunk->cx;
   int chunk_z = chunk->cz;
   int block_x = chunk_x * WORLD_CHUNK_SIZE_X;
@@ -928,7 +929,7 @@ void WorldGen_Shutdown(WorldGen *gen) {
   memset(gen, 0, sizeof(*gen));
 }
 
-void WorldGen_GenerateChunk(WorldGen *gen, Chunk *chunk) {
+void WorldGen_GenerateChunk(WorldGen *gen, VoxelChunk *chunk) {
   BiomeType biomes[16 * 16];
   double temperatures[16 * 16];
 
@@ -947,7 +948,7 @@ void WorldGen_GenerateChunk(WorldGen *gen, Chunk *chunk) {
   build_surfaces(gen, chunk_x, chunk_z, chunk->blocks, biomes);
   decorate_features(gen, chunk);
 
-  Chunk_RecomputeHeightAll(chunk);
+  VoxelChunk_RecomputeHeightAll(chunk, Block_Opacity);
 
   VoxelChunk_SetState(chunk, GENERATED);
   VoxelChunk_SetState(chunk, DIRTY);
