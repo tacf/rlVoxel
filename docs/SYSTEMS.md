@@ -21,6 +21,20 @@ The client processes the priority queue first.
 
 See the [rendering pipeline](RENDERING.md) and [world saves](WORLD_SAVES.md).
 
+## Block definitions
+
+The client and server load block definitions from JSON files from [assets/blocks](../assets/blocks)
+when the first world starts. There's no 'hot reload' so you need to restart the game when changing these.
+
+- `id` matches the numeric value in `BlockId`. Keep these IDs stable for saves and network play.
+  Maybe late these can become dynamic.
+- `namespace` and `name` identify the block internally. Built-in blocks use `rlvoxel`.
+  Modding support incoming?
+- `display_name` is the in-game label.
+- `textures` and `tint` use face order down, up, north, south, west, east.
+  Each texture is an atlas tile index and each tint is an RGB triplet.
+- `opacity` ranges from 0 to 15. A `durability` of 0 prevents breaking in survival.
+
 ## Clouds
 
 ### Overview

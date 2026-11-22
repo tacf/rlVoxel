@@ -35,19 +35,15 @@ typedef enum BlockId {
   BLOCK_ICE = 79
 } BlockId;
 
-/* Game-specific block definition type */
-typedef VoxelBlockDef BlockDef;
-
 /* Global block registry */
 extern VoxelBlockRegistry g_block_registry;
-extern BlockDef g_block_defs[256];
 
-/**
- * Initializes the block definitions for rl-voxel.
- * Must be called once at startup.
- */
-void Blocks_Init(void);
+/* Loads the block registry before world startup. */
+bool Blocks_Init(void);
+const char *Block_GetDisplayName(uint8_t block_id);
 int Block_GetDurability(uint8_t block_id);
+bool Block_IsLiquid(uint8_t block_id);
+bool Block_IsReplaceable(uint8_t block_id);
 
 /* Wrapper functions for game code */
 static inline bool Block_IsSolid(uint8_t block_id) {
@@ -56,22 +52,6 @@ static inline bool Block_IsSolid(uint8_t block_id) {
 
 static inline bool Block_IsOpaque(uint8_t block_id) {
   return VoxelBlock_IsOpaque(&g_block_registry, block_id);
-}
-
-static inline bool Block_IsLiquid(uint8_t block_id) {
-  return (block_id == BLOCK_WATER) || (block_id == BLOCK_LAVA);
-}
-
-static inline bool Block_IsReplaceable(uint8_t block_id) {
-  switch (block_id) {
-  case BLOCK_AIR:
-  case BLOCK_WATER:
-  case BLOCK_LAVA:
-  case BLOCK_TALL_GRASS:
-    return true;
-  default:
-    return false;
-  }
 }
 
 static inline int Block_Opacity(uint8_t block_id) {

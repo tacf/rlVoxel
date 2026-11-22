@@ -1,0 +1,15 @@
+{
+  "id": 2,
+  "namespace": "rlvoxel",
+  "name": "grass",
+  "display_name": "Grass",
+  "solid": true,
+  "opaque": true,
+  "translucent": false,
+  "liquid": false,
+  "replaceable": false,
+  "opacity": 15,
+  "durability": 3,
+  "textures": [2, 0, 3, 3, 3, 3],
+  "tint": [[255, 255, 255], [145, 189, 89], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255]]
+}

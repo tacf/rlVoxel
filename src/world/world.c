@@ -540,16 +540,22 @@ static void unload_far_chunks(World *world, int center_cx, int center_cz) {
   arrfree(keys_to_remove);
 }
 
-static void world_init(World *world, int render_distance, WorldMode mode) {
+static bool world_init(World *world, int render_distance, WorldMode mode) {
   memset(world, 0, sizeof(*world));
+  if (!Blocks_Init()) {
+    snprintf(world->storage_error, sizeof(world->storage_error),
+             "Could not load block definitions from assets/blocks.");
+    return false;
+  }
   world->mode = mode;
   world->render_distance = (int)Clamp((float)render_distance, 2.0f, 12.0f);
   world->world_time = 6000.0f;
-  Blocks_Init();
+  return true;
 }
 
-void World_InitServer(World *world, int64_t seed, int render_distance, const char *save_directory) {
-  world_init(world, render_distance, WORLD_SERVER);
+bool World_InitServer(World *world, int64_t seed, int render_distance, const char *save_directory) {
+  if (!world_init(world, render_distance, WORLD_SERVER))
+    return false;
   if (save_directory)
     snprintf(world->save_directory, sizeof(world->save_directory), "%s", save_directory);
 
@@ -567,10 +573,12 @@ void World_InitServer(World *world, int64_t seed, int render_distance, const cha
   for (int i = 0; i < 12 && world->light_queue->count > 0; i++) {
     Lighting_Process(world, world_lighting_budget(world));
   }
+  return true;
 }
 
-void World_InitReplicated(World *world, int render_distance, Texture2D terrain_texture) {
-  world_init(world, render_distance, WORLD_REPLICATED);
+bool World_InitReplicated(World *world, int render_distance, Texture2D terrain_texture) {
+  if (!world_init(world, render_distance, WORLD_REPLICATED))
+    return false;
   world->terrain_texture = terrain_texture;
 
   const float offset = 0.05f;
@@ -578,6 +586,7 @@ void World_InitReplicated(World *world, int render_distance, Texture2D terrain_t
     float factor = 1.0f - (float)i / 15.0f;
     world->light_lut[i] = (1.0f - factor) / (factor * 3.0f + 1.0f) * (1.0f - offset) + offset;
   }
+  return true;
 }
 
 bool World_SaveChunks(World *world) {

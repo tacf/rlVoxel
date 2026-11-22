@@ -619,17 +619,11 @@ static int game_break_visual_stage(const Game *game) {
   return stage;
 }
 
-static void game_draw_target_block_highlight(Game *game, const Camera3D *camera) {
+static void game_draw_target_block_highlight(Game *game, const VoxelRaycastHit *hit) {
   int break_stage;
-  VoxelRaycastHit hit;
-  (void)camera;
 
-  if (!game->cursor_locked || game_is_paused(game)) {
-    return;
-  }
-
-  if (game_raycast_target_block(game, &hit)) {
-    SelectionHighlight_Draw(&hit);
+  if (hit) {
+    SelectionHighlight_Draw(hit);
   }
 
   if (game->gameplay_mode == GAMEPLAY_MODE_SURVIVAL && game->break_visual_active) {
@@ -736,6 +730,13 @@ bool Game_Init(Game *game, int64_t seed, int render_distance, const char *connec
   SetTextureFilter(game->font.texture, TEXTURE_FILTER_POINT);
   SetTextureFilter(game->terrain_texture, TEXTURE_FILTER_POINT);
 
+  if (!World_InitReplicated(&game->world, render_distance, game->terrain_texture)) {
+    snprintf(game->save_error, sizeof(game->save_error), "%s", game->world.storage_error);
+    Game_Shutdown(game);
+    return false;
+  }
+  game->world_initialized = true;
+
   if (game->remote_mode) {
     uint16_t port = (connect_port == 0) ? 25565u : connect_port;
     game->net = Net_Connect(connect_host, port);
@@ -775,9 +776,6 @@ bool Game_Init(Game *game, int64_t seed, int render_distance, const char *connec
     }
     game->internal_server_initialized = true;
   }
-
-  World_InitReplicated(&game->world, render_distance, game->terrain_texture);
-  game->world_initialized = true;
 
   int spawn_y = World_GetTopY(&game->world, 0, 0);
   Vector3 spawn = {0.5f, (float)spawn_y + 2.0f, 0.5f};
@@ -1092,11 +1090,18 @@ void Game_Draw(Game *game, float alpha) {
       Clouds_Draw(&game->clouds, &game->camera, ambient);
     }
     World_Draw(&game->world, &game->camera, ambient);
-    game_draw_target_block_highlight(game, &game->camera);
+    const char *target_block_name = NULL;
+    if (game->cursor_locked && !game_is_paused(game)) {
+      VoxelRaycastHit hit;
+      bool has_target = game_raycast_target_block(game, &hit);
+      game_draw_target_block_highlight(game, has_target ? &hit : NULL);
+      if (has_target)
+        target_block_name = Block_GetDisplayName(hit.block_id);
+    }
     Renderer_PresentWorld(&game->renderer, sky_color);
 
     Profiler_BeginSection("HUD");
-    Game_DrawHUD(game);
+    Game_DrawHUD(game, target_block_name);
     Profiler_EndSection();
 
     Profiler_BeginSection("ImGui");
@@ -1108,7 +1113,7 @@ void Game_Draw(Game *game, float alpha) {
   Profiler_EndSection();
 }
 
-void Game_DrawHUD(Game *game) {
+void Game_DrawHUD(Game *game, const char *target_block_name) {
   float screen_w = (float)GetScreenWidth();
   float screen_h = (float)GetScreenHeight();
 
@@ -1124,7 +1129,7 @@ void Game_DrawHUD(Game *game) {
               .layoutDirection = CLAY_TOP_TO_BOTTOM,
           },
   }) {
-    HUD_BuildInfoPanel(&game->player, &game->world);
+    HUD_BuildInfoPanel(&game->player, &game->world, target_block_name);
     HUD_BuildHotbar(&game->player);
     if (game_is_paused(game)) {
       const char *error = game->save_error;

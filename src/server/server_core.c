@@ -3,6 +3,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -726,10 +727,10 @@ bool ServerCore_Init(ServerCore *server, const ServerConfig *config, NetEndpoint
   server->next_sequence = 1;
   atomic_store(&server->running, true);
 
-  World_InitServer(&server->world, server->config.seed, server->config.render_distance,
-                   server->config.save_directory);
-  server->world_initialized = true;
-  if (server->world.storage_load_failed) {
+  server->world_initialized =
+      World_InitServer(&server->world, server->config.seed, server->config.render_distance,
+                       server->config.save_directory);
+  if (!server->world_initialized || server->world.storage_load_failed) {
     server->owns_net = false;
     ServerCore_Shutdown(server);
     return false;

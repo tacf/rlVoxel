@@ -116,6 +116,6 @@ bool Game_Save(Game *game);
 void Game_Tick(Game *game, const GameInputSnapshot *input, float tick_dt);
 void Game_ApplyFrameLook(Game *game, GameInputSnapshot *frame_input);
 void Game_Draw(Game *game, float alpha);
-void Game_DrawHUD(Game *game);
+void Game_DrawHUD(Game *game, const char *target_block_name);
 
 #endif

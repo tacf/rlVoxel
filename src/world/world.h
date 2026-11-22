@@ -81,13 +81,13 @@ typedef struct World {
 /**
  * Initializes an authoritative server world without meshing/draw work.
  */
-void World_InitServer(World *world, int64_t seed, int render_distance, const char *save_directory);
+bool World_InitServer(World *world, int64_t seed, int render_distance, const char *save_directory);
 bool World_SaveChunks(World *world);
 
 /**
  * Initializes a client-side replicated world (no procedural generation/loading).
  */
-void World_InitReplicated(World *world, int render_distance, Texture2D terrain_texture);
+bool World_InitReplicated(World *world, int render_distance, Texture2D terrain_texture);
 
 /**
  * Shuts down the world and frees all resources.

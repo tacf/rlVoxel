@@ -1,0 +1,15 @@
+{
+  "id": 31,
+  "namespace": "rlvoxel",
+  "name": "tall_grass",
+  "display_name": "Tall Grass",
+  "solid": false,
+  "opaque": false,
+  "translucent": true,
+  "liquid": false,
+  "replaceable": true,
+  "opacity": 0,
+  "durability": 1,
+  "textures": [39, 39, 39, 39, 39, 39],
+  "tint": [[146, 193, 98], [146, 193, 98], [146, 193, 98], [146, 193, 98], [146, 193, 98], [146, 193, 98]]
+}

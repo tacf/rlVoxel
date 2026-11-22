@@ -49,13 +49,14 @@ static Color hud_block_face_tint(uint8_t block_id, int face) {
   return (Color){r, g, b, 255};
 }
 
-void HUD_BuildInfoPanel(const Player *player, const World *world) {
+void HUD_BuildInfoPanel(const Player *player, const World *world, const char *target_block_name) {
   // static: so that pointers outlive this function, since Clay needs them later.
   static char fps_text[24];
   static char facing_text[24];
   static char xyz_text[64];
   static char mode_text[32];
   static char biome_text[48];
+  static char target_text[160];
 
   float fps = GetFPS();
   float yaw_deg = player->yaw * (180.0f / PI);
@@ -116,6 +117,10 @@ void HUD_BuildInfoPanel(const Player *player, const World *world) {
       CLAY_TEXT(hud_clay_string(xyz_text), text_config);
       CLAY_TEXT(hud_clay_string(mode_text), text_config);
       CLAY_TEXT(hud_clay_string(biome_text), text_config);
+      if (target_block_name) {
+        snprintf(target_text, sizeof(target_text), "Target: %s", target_block_name);
+        CLAY_TEXT(hud_clay_string(target_text), text_config);
+      }
     }
   }
 }

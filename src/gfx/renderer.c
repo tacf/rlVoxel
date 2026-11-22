@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "profiling/profiler.h"
+#include "raylib.h"
 
 static const char *shader_primary_folder(void) {
 #if defined(GRAPHICS_API_OPENGL_21)

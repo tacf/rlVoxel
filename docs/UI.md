@@ -22,6 +22,7 @@ to keep world-list text alive until the renderer is done.
 4. `ClayRender_Draw()` draws the remaining HUD and pause menu over the hotbar.
 
 Menu mouse input is disabled while gameplay has captured the cursor.
+The top-left info panel shows the display name of the block outlined by the selection highlight.
 
 The debug menu uses ImGui. `game_draw_debug_ui()` in `src/game/game.c` draws it
 after the HUD. System telemetry and process stats are collected in

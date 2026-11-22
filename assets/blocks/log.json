@@ -1,0 +1,15 @@
+{
+  "id": 17,
+  "namespace": "rlvoxel",
+  "name": "log",
+  "display_name": "Log",
+  "solid": true,
+  "opaque": true,
+  "translucent": false,
+  "liquid": false,
+  "replaceable": false,
+  "opacity": 15,
+  "durability": 3,
+  "textures": [21, 21, 20, 20, 20, 20],
+  "tint": [[255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255]]
+}

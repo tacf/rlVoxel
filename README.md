@@ -191,8 +191,10 @@ That said here's a very very short list of missing features
   credit.
 
 Code aspect:
+
 - There's too many Magic numbers and scattered config values/constants
 - Pretty sure there are a lot o memory issues (add memory runtime asserts and CI validations).
+  - Todo: Add ASAN to build/CI.
 
 ## Known Issues
 

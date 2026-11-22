@@ -1,0 +1,15 @@
+{
+  "id": 10,
+  "namespace": "rlvoxel",
+  "name": "lava",
+  "display_name": "Lava",
+  "solid": false,
+  "opaque": false,
+  "translucent": true,
+  "liquid": true,
+  "replaceable": true,
+  "opacity": 3,
+  "durability": 0,
+  "textures": [223, 223, 223, 223, 223, 223],
+  "tint": [[255, 170, 96], [255, 170, 96], [255, 170, 96], [255, 170, 96], [255, 170, 96], [255, 170, 96]]
+}

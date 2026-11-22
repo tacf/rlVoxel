@@ -1,170 +1,179 @@
 #include "world/blocks.h"
-#include "voxel/block.h"
 
-#include <stdint.h>
+#include <cJSON.h>
+#include <limits.h>
+#include <pthread.h>
+#include <raylib.h>
+#include <stdio.h>
 #include <string.h>
 
-#define TINT_RGB(R, G, B) {(R), (G), (B)}
-#define TINT_ALL_RGB(R, G, B)                                                                      \
-  {                                                                                                \
-      TINT_RGB((R), (G), (B)), TINT_RGB((R), (G), (B)), TINT_RGB((R), (G), (B)),                   \
-      TINT_RGB((R), (G), (B)), TINT_RGB((R), (G), (B)), TINT_RGB((R), (G), (B)),                   \
-  }
-#define TINT_ALL_WHITE TINT_ALL_RGB(255, 255, 255)
+#define BLOCK_DATA_DIR "assets/blocks"
 
-BlockDef g_block_defs[256];
-VoxelBlockRegistry g_block_registry = {.blocks = g_block_defs, .count = 256};
+typedef struct BlockProperties {
+  char namespace_name[64];
+  char name[64];
+  char display_name[128];
+  int durability;
+  bool liquid;
+  bool replaceable;
+} BlockProperties;
 
-void Blocks_Init(void) {
-  memset(g_block_defs, 0, sizeof(g_block_defs));
+static const BlockId builtin_ids[] = {
+    BLOCK_AIR,    BLOCK_STONE,     BLOCK_GRASS,      BLOCK_DIRT,   BLOCK_BEDROCK,
+    BLOCK_WATER,  BLOCK_LAVA,      BLOCK_SAND,       BLOCK_GRAVEL, BLOCK_LOG,
+    BLOCK_LEAVES, BLOCK_SANDSTONE, BLOCK_TALL_GRASS, BLOCK_ICE,
+};
 
-  g_block_defs[BLOCK_STONE] = (BlockDef){
-      .solid = true,
-      .opaque = true,
-      .translucent = false,
-      .opacity = 15,
-      .textures = {1, 1, 1, 1, 1, 1},
-      .tint = TINT_ALL_WHITE,
-  };
+static VoxelBlockDef block_defs[256];
+static BlockProperties block_properties[256];
+VoxelBlockRegistry g_block_registry = {
+    .blocks = block_defs,
+    .count = sizeof(block_defs) / sizeof(block_defs[0]),
+};
 
-  g_block_defs[BLOCK_GRASS] = (BlockDef){
-      .solid = true,
-      .opaque = true,
-      .translucent = false,
-      .opacity = 15,
-      .textures = {2, 0, 3, 3, 3, 3},
-      .tint = {TINT_RGB(255, 255, 255), TINT_RGB(145, 189, 89), TINT_RGB(255, 255, 255),
-               TINT_RGB(255, 255, 255), TINT_RGB(255, 255, 255), TINT_RGB(255, 255, 255)},
-  };
-
-  g_block_defs[BLOCK_DIRT] = (BlockDef){
-      .solid = true,
-      .opaque = true,
-      .translucent = false,
-      .opacity = 15,
-      .textures = {2, 2, 2, 2, 2, 2},
-      .tint = TINT_ALL_WHITE,
-  };
-
-  g_block_defs[BLOCK_BEDROCK] = (BlockDef){
-      .solid = true,
-      .opaque = true,
-      .translucent = false,
-      .opacity = 15,
-      .textures = {17, 17, 17, 17, 17, 17},
-      .tint = TINT_ALL_WHITE,
-  };
-
-  g_block_defs[BLOCK_WATER] = (BlockDef){
-      .solid = false,
-      .opaque = false,
-      .translucent = true,
-      .opacity = 3,
-      .textures = {222, 222, 222, 222, 222, 222},
-      .tint = TINT_ALL_WHITE,
-  };
-
-  g_block_defs[BLOCK_LAVA] = (BlockDef){
-      .solid = false,
-      .opaque = false,
-      .translucent = true,
-      .opacity = 3,
-      .textures = {223, 223, 223, 223, 223, 223},
-      .tint = TINT_ALL_RGB(255, 170, 96),
-  };
-
-  g_block_defs[BLOCK_SAND] = (BlockDef){
-      .solid = true,
-      .opaque = true,
-      .translucent = false,
-      .opacity = 15,
-      .textures = {18, 18, 18, 18, 18, 18},
-      .tint = TINT_ALL_WHITE,
-  };
-
-  g_block_defs[BLOCK_GRAVEL] = (BlockDef){
-      .solid = true,
-      .opaque = true,
-      .translucent = false,
-      .opacity = 15,
-      .textures = {19, 19, 19, 19, 19, 19},
-      .tint = TINT_ALL_WHITE,
-  };
-
-  g_block_defs[BLOCK_LOG] = (BlockDef){
-      .solid = true,
-      .opaque = true,
-      .translucent = false,
-      .opacity = 15,
-      .textures = {21, 21, 20, 20, 20, 20},
-      .tint = TINT_ALL_WHITE,
-  };
-
-  g_block_defs[BLOCK_LEAVES] = (BlockDef){
-      .solid = true,
-      .opaque = false,
-      .translucent = true,
-      .opacity = 1,
-      .textures = {52, 52, 52, 52, 52, 52},
-      .tint = TINT_ALL_RGB(128, 167, 85),
-  };
-
-  g_block_defs[BLOCK_SANDSTONE] = (BlockDef){
-      .solid = true,
-      .opaque = true,
-      .translucent = false,
-      .opacity = 15,
-      .textures = {208, 176, 192, 192, 192, 192},
-      .tint = TINT_ALL_WHITE,
-  };
-
-  g_block_defs[BLOCK_TALL_GRASS] = (BlockDef){
-      .solid = false,
-      .opaque = false,
-      .translucent = true,
-      .opacity = 0,
-      .textures = {39, 39, 39, 39, 39, 39},
-      .tint = TINT_ALL_RGB(146, 193, 98),
-  };
-
-  g_block_defs[BLOCK_ICE] = (BlockDef){
-      .solid = true,
-      .opaque = false,
-      .translucent = true,
-      .opacity = 3,
-      .textures = {67, 67, 67, 67, 67, 67},
-      .tint = TINT_ALL_WHITE,
-  };
+static bool read_string(const cJSON *item, char *out, size_t capacity) {
+  const char *value = cJSON_GetStringValue(item);
+  if (!value || !value[0] || strlen(value) >= capacity)
+    return false;
+  strcpy(out, value);
+  return true;
 }
 
-int Block_GetDurability(uint8_t block_id) {
-  switch (block_id) {
-  case BLOCK_AIR:
-  case BLOCK_WATER:
-  case BLOCK_LAVA:
-    return 0;
-  case BLOCK_TALL_GRASS:
-  case BLOCK_LEAVES:
-    return 1;
-  case BLOCK_DIRT:
-  case BLOCK_SAND:
-  case BLOCK_GRAVEL:
-  case BLOCK_ICE:
-    return 2;
-  case BLOCK_GRASS:
-  case BLOCK_LOG:
-    return 3;
-  case BLOCK_SANDSTONE:
-    return 4;
-  case BLOCK_STONE:
-    return 5;
-  case BLOCK_BEDROCK:
-    return 0;
-  default:
-    return Block_IsSolid(block_id) ? 3 : 0;
-  }
+static bool read_bool(const cJSON *item, bool *out) {
+  if (!cJSON_IsBool(item))
+    return false;
+  *out = cJSON_IsTrue(item);
+  return true;
 }
 
-#undef TINT_ALL_WHITE
-#undef TINT_ALL_RGB
-#undef TINT_RGB
+static bool read_int(const cJSON *item, int max, int *out) {
+  if (!cJSON_IsNumber(item) || item->valuedouble != item->valueint || item->valueint < 0 ||
+      item->valueint > max)
+    return false;
+  *out = item->valueint;
+  return true;
+}
+
+static bool read_block(const cJSON *root, VoxelBlockDef *def, BlockProperties *properties,
+                       int *id) {
+  if (!cJSON_IsObject(root) ||
+      !read_int(cJSON_GetObjectItemCaseSensitive(root, "id"), UINT8_MAX, id) ||
+      !read_string(cJSON_GetObjectItemCaseSensitive(root, "namespace"), properties->namespace_name,
+                   sizeof(properties->namespace_name)) ||
+      !read_string(cJSON_GetObjectItemCaseSensitive(root, "name"), properties->name,
+                   sizeof(properties->name)) ||
+      !read_string(cJSON_GetObjectItemCaseSensitive(root, "display_name"), properties->display_name,
+                   sizeof(properties->display_name)) ||
+      !read_bool(cJSON_GetObjectItemCaseSensitive(root, "solid"), &def->solid) ||
+      !read_bool(cJSON_GetObjectItemCaseSensitive(root, "opaque"), &def->opaque) ||
+      !read_bool(cJSON_GetObjectItemCaseSensitive(root, "translucent"), &def->translucent) ||
+      !read_bool(cJSON_GetObjectItemCaseSensitive(root, "liquid"), &properties->liquid) ||
+      !read_bool(cJSON_GetObjectItemCaseSensitive(root, "replaceable"), &properties->replaceable) ||
+      !read_int(cJSON_GetObjectItemCaseSensitive(root, "opacity"), 15, &def->opacity) ||
+      !read_int(cJSON_GetObjectItemCaseSensitive(root, "durability"), INT_MAX,
+                &properties->durability))
+    return false;
+
+  const cJSON *textures = cJSON_GetObjectItemCaseSensitive(root, "textures");
+  const cJSON *tint = cJSON_GetObjectItemCaseSensitive(root, "tint");
+  if (!cJSON_IsArray(textures) || cJSON_GetArraySize(textures) != 6 || !cJSON_IsArray(tint) ||
+      cJSON_GetArraySize(tint) != 6)
+    return false;
+
+  for (int face = 0; face < 6; face++) {
+    const cJSON *rgb = cJSON_GetArrayItem(tint, face);
+    if (!read_int(cJSON_GetArrayItem(textures, face), 255, &def->textures[face]) ||
+        !cJSON_IsArray(rgb) || cJSON_GetArraySize(rgb) != 3)
+      return false;
+
+    for (int channel = 0; channel < 3; channel++) {
+      int component;
+      if (!read_int(cJSON_GetArrayItem(rgb, channel), 255, &component))
+        return false;
+      def->tint[face][channel] = (uint8_t)component;
+    }
+  }
+  return true;
+}
+
+static bool load_block_file(const char *path, VoxelBlockDef defs[256],
+                            BlockProperties properties[256]) {
+  char *text = LoadFileText(path);
+  cJSON *root = text ? cJSON_ParseWithOpts(text, NULL, true) : NULL;
+  VoxelBlockDef def = {0};
+  BlockProperties block = {0};
+  int id;
+  bool valid = read_block(root, &def, &block, &id);
+  cJSON_Delete(root);
+  UnloadFileText(text);
+
+  if (!valid) {
+    fprintf(stderr, "Invalid block definition in %s\n", path);
+    return false;
+  }
+  if (properties[id].name[0]) {
+    fprintf(stderr, "Duplicate block ID %d in %s\n", id, path);
+    return false;
+  }
+  for (int i = 0; i < 256; i++) {
+    if (strcmp(properties[i].name, block.name) == 0 &&
+        strcmp(properties[i].namespace_name, block.namespace_name) == 0) {
+      fprintf(stderr, "Duplicate block name %s:%s in %s\n", block.namespace_name, block.name, path);
+      return false;
+    }
+  }
+  defs[id] = def;
+  properties[id] = block;
+  return true;
+}
+
+static bool load_blocks(void) {
+  VoxelBlockDef defs[256] = {0};
+  BlockProperties properties[256] = {0};
+  FilePathList files = LoadDirectoryFilesEx(BLOCK_DATA_DIR, ".json", false);
+  bool valid = true;
+  for (unsigned int i = 0; i < files.count && valid; i++)
+    valid = load_block_file(files.paths[i], defs, properties);
+
+  for (size_t i = 0; i < sizeof(builtin_ids) / sizeof(builtin_ids[0]) && valid; i++) {
+    BlockId id = builtin_ids[i];
+    if (!properties[id].name[0]) {
+      fprintf(stderr, "Missing definition for block ID %d in %s\n", id, BLOCK_DATA_DIR);
+      valid = false;
+    }
+  }
+  if (valid && files.count != sizeof(builtin_ids) / sizeof(builtin_ids[0])) {
+    fprintf(stderr, "Unexpected block IDs in %s\n", BLOCK_DATA_DIR);
+    valid = false;
+  }
+  UnloadDirectoryFiles(files);
+
+  if (valid) {
+    memcpy(block_defs, defs, sizeof(block_defs));
+    memcpy(block_properties, properties, sizeof(block_properties));
+  }
+  return valid;
+}
+
+bool Blocks_Init(void) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  static bool loaded = false;
+
+  pthread_mutex_lock(&lock);
+  if (!loaded)
+    loaded = load_blocks();
+  bool success = loaded;
+  pthread_mutex_unlock(&lock);
+  return success;
+}
+
+const char *Block_GetDisplayName(uint8_t block_id) {
+  const char *name = block_properties[block_id].display_name;
+  return name[0] ? name : "Unknown block";
+}
+
+int Block_GetDurability(uint8_t block_id) { return block_properties[block_id].durability; }
+
+bool Block_IsLiquid(uint8_t block_id) { return block_properties[block_id].liquid; }
+
+bool Block_IsReplaceable(uint8_t block_id) { return block_properties[block_id].replaceable; }

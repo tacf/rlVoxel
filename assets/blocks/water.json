@@ -1,0 +1,15 @@
+{
+  "id": 9,
+  "namespace": "rlvoxel",
+  "name": "water",
+  "display_name": "Water",
+  "solid": false,
+  "opaque": false,
+  "translucent": true,
+  "liquid": true,
+  "replaceable": true,
+  "opacity": 3,
+  "durability": 0,
+  "textures": [222, 222, 222, 222, 222, 222],
+  "tint": [[255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255]]
+}

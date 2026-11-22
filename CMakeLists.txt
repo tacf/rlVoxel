@@ -55,6 +55,22 @@ set(CLAY_INCLUDE_DEMOS OFF CACHE BOOL "" FORCE)
 
 FetchContent_MakeAvailable(raylib stb fastnoiselite enet clay)
 
+find_package(cJSON 1.7.19 QUIET CONFIG)
+if (TARGET cjson)
+    set(BLOCK_JSON_INCLUDE_DIR "${CJSON_INCLUDE_DIR}/cjson")
+else()
+    FetchContent_Declare(
+        cjson
+        GIT_REPOSITORY https://github.com/DaveGamble/cJSON.git
+        GIT_TAG v1.7.19
+        GIT_SHALLOW TRUE
+        SOURCE_SUBDIR unused
+    )
+    FetchContent_MakeAvailable(cjson)
+    add_library(cjson STATIC ${cjson_SOURCE_DIR}/cJSON.c)
+    set(BLOCK_JSON_INCLUDE_DIR "${cjson_SOURCE_DIR}")
+endif()
+
 if (TARGET enet)
     set(ENET_TARGET enet)
 elseif(TARGET enet_static)
@@ -102,10 +118,12 @@ target_include_directories(rlvoxel_runtime PUBLIC
     ${fastnoiselite_SOURCE_DIR}/C
     ${clay_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/libvoxel/include
+    PRIVATE ${BLOCK_JSON_INCLUDE_DIR}
 )
 
 target_link_libraries(rlvoxel_runtime PUBLIC raylib voxel net raylib-cimgui
-                                             Threads::Threads)
+                                             Threads::Threads
+                                       PRIVATE cjson)
 if (NOT WIN32)
     target_link_libraries(rlvoxel_runtime PUBLIC m)
 endif()

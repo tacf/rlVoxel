@@ -91,7 +91,8 @@ int main(int argc, char **argv) {
   }
 
   if (!ServerCore_Init(&server, &config, net, true)) {
-    fprintf(stderr, "Failed to initialize server core.\n");
+    fprintf(stderr, "%s\n", server.world.storage_error[0] ? server.world.storage_error
+                                                          : "Failed to initialize server core.");
     Net_Destroy(net);
     return 1;
   }

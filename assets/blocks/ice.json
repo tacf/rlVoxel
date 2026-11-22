@@ -1,0 +1,15 @@
+{
+  "id": 79,
+  "namespace": "rlvoxel",
+  "name": "ice",
+  "display_name": "Ice",
+  "solid": true,
+  "opaque": false,
+  "translucent": true,
+  "liquid": false,
+  "replaceable": false,
+  "opacity": 3,
+  "durability": 2,
+  "textures": [67, 67, 67, 67, 67, 67],
+  "tint": [[255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255]]
+}

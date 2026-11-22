@@ -1,0 +1,15 @@
+{
+  "id": 13,
+  "namespace": "rlvoxel",
+  "name": "gravel",
+  "display_name": "Gravel",
+  "solid": true,
+  "opaque": true,
+  "translucent": false,
+  "liquid": false,
+  "replaceable": false,
+  "opacity": 15,
+  "durability": 2,
+  "textures": [19, 19, 19, 19, 19, 19],
+  "tint": [[255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255]]
+}

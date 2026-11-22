@@ -8,7 +8,7 @@
 
 /* Declares this frame's Clay elements; call between Clay_BeginLayout() and
  * Clay_EndLayout(). */
-void HUD_BuildInfoPanel(const Player *player, const World *world);
+void HUD_BuildInfoPanel(const Player *player, const World *world, const char *target_block_name);
 void HUD_BuildHotbar(const Player *player);
 
 /* Draws the hotbar's background (baked into a retained RenderTexture2D, only

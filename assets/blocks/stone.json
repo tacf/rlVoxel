@@ -1,0 +1,15 @@
+{
+  "id": 1,
+  "namespace": "rlvoxel",
+  "name": "stone",
+  "display_name": "Stone",
+  "solid": true,
+  "opaque": true,
+  "translucent": false,
+  "liquid": false,
+  "replaceable": false,
+  "opacity": 15,
+  "durability": 5,
+  "textures": [1, 1, 1, 1, 1, 1],
+  "tint": [[255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255], [255, 255, 255]]
+}

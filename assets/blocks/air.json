@@ -1,0 +1,15 @@
+{
+  "id": 0,
+  "namespace": "rlvoxel",
+  "name": "air",
+  "display_name": "Air",
+  "solid": false,
+  "opaque": false,
+  "translucent": false,
+  "liquid": false,
+  "replaceable": true,
+  "opacity": 0,
+  "durability": 0,
+  "textures": [0, 0, 0, 0, 0, 0],
+  "tint": [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]
+}
